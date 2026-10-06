@@ -55,14 +55,16 @@ async function handle(request, url, env) {
 
   const key = 'p:' + project;
   const list = (await env.COMMENTS.get(key, 'json')) || [];
-  backfill(list);
+  const hw = (await env.COMMENTS.get('n:' + project, 'json')) || {};   // highest number ever used per screen and version
+  backfill(list, hw);
   if (method === 'GET') return json({ comments: list });
 
   let status = 200;
-  if (method === 'POST') { create(list, body); status = 201; }
+  if (method === 'POST') { create(list, body, hw); status = 201; }
   else if (method === 'PATCH') edit(list, body);
   else remove(list, Object.fromEntries(url.searchParams));
   await env.COMMENTS.put(key, JSON.stringify(list));
+  await env.COMMENTS.put('n:' + project, JSON.stringify(hw));
   return json({ ok: true }, status);
 }
 
@@ -115,7 +117,7 @@ function reply(r) {
   return { id: id(r.id, 'reply id'), author: text(r.author, 'author', MAX.author), text: text(r.text, 'text', MAX.text), createdAt: when(r.createdAt) };
 }
 
-function create(list, b) {
+function create(list, b, hw) {
   if (b.type === 'reply') {
     exact(Object.keys(b), REPLY_FIELDS);
     const c = find(list, id(b.commentId, 'commentId'));
@@ -144,19 +146,20 @@ function create(list, b) {
     replies: (b.replies || []).map(reply),
   };
   if (list.some((x) => x.id === c.id)) throw fail(409, 'comment exists');
-  c.n = nextN(list, c);
+  c.n = hw[group(c)] = nextN(list, c, hw);
   list.push(c);
 }
 
-// Pin numbers are stable: the server sets n once (highest n of the same screen and version, plus 1) and never changes it.
-// A delete leaves a gap. Old comments without n get the next free number once, in creation order.
+// Pin numbers are stable: the server sets n once and never changes it. The next number is the highest one ever used
+// for the same screen and version (hw), plus 1, so a delete leaves a gap and a number is never used twice.
+// Old comments without n get the next free number once, in creation order.
 const group = (c) => c.screen + '|' + c.version;
-function nextN(list, c) {
-  return list.reduce((m, x) => (group(x) === group(c) && x.n > m ? x.n : m), 0) + 1;
+function nextN(list, c, hw) {
+  return Math.max(hw[group(c)] || 0, list.reduce((m, x) => (group(x) === group(c) && x.n > m ? x.n : m), 0)) + 1;
 }
-function backfill(list) {
+function backfill(list, hw) {
   const byAge = (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
-  [...list].sort(byAge).forEach((c) => { if (!c.n) c.n = nextN(list, c); });
+  [...list].sort(byAge).forEach((c) => { if (!c.n) c.n = hw[group(c)] = nextN(list, c, hw); });
 }
 
 function find(list, cid) {

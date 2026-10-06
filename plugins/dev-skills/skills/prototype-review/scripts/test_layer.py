@@ -339,10 +339,21 @@ def run_local(browser, base, served):
         add_comment(p, "#a-link", "Four")
         p.keyboard.press("Escape")
         assert labels() == ["Comment 1", "Comment 3", "Comment 4"], labels()
-        assert "**#3**" in md(p) and "**#4**" in md(p) and "**#2**" not in md(p)
+        p.locator('.cmt-pin[aria-label^="Comment 4,"]').click()  # delete the newest: its number must not come back
+        p.locator(".cmt-pop").get_by_role("button", name="Delete").first.click()
+        expect(p.locator(".cmt-pin")).to_have_count(2)
+        add_comment(p, "#a-btn", "Five")
+        p.keyboard.press("Escape")
+        assert labels() == ["Comment 1", "Comment 3", "Comment 5"], labels()
+        p.locator('.cmt-pin[aria-label^="Comment 5,"]').click()
+        p.locator(".cmt-pop").get_by_role("button", name="Delete").first.click()
+        add_comment(p, "#a-link", "Four again")
+        p.keyboard.press("Escape")
+        assert labels() == ["Comment 1", "Comment 3", "Comment 6"], labels()
+        assert "**#3**" in md(p) and "**#6**" in md(p) and "**#2**" not in md(p)
         p.reload()
         p.wait_for_selector("#cmt-root[data-mode]", state="attached")
-        assert labels() == ["Comment 1", "Comment 3", "Comment 4"], labels()
+        assert labels() == ["Comment 1", "Comment 3", "Comment 6"], labels()
         c2.close()
 
     @check("local: old stored comments without n are numbered once, in creation order")
@@ -558,6 +569,10 @@ def run_shared(browser, base):
         assert mk(4)[0] == 201 and mk(5, screen="b")[0] == 201
         got = {c["id"]: c["n"] for c in api(base, "?project=num", key=K)[1]["comments"]}
         assert got == {"num00001": 1, "num00003": 3, "num00004": 4, "num00005": 1}, got
+        assert api(base, "?project=num&id=num00004&author=Ana", "DELETE", key=K)[0] == 200  # delete the newest: its number is not used again
+        assert mk(8)[0] == 201
+        got = {c["id"]: c["n"] for c in api(base, "?project=num", key=K)[1]["comments"]}
+        assert got["num00008"] == 5, got
         assert mk(6, n="x")[0] == 400
 
     @check("shared: a link without the key shows a visible notice, a wrong key says so, and Dismiss hides it")
@@ -605,7 +620,10 @@ const views = {
  '/': '<h1 id="home-title">Home page</h1><button id="go-orders">Go to orders</button><p id="home-text">Home paragraph</p><div id="home-box" style="margin-top:300px;height:120px;width:50%;background:#dde">Home box</div><div style="height:1500px"></div>',
  '/orders': '<h1 id="orders-title">Orders page</h1><button id="go-home">Back home</button><p id="orders-text">Orders paragraph</p>'
 };
-function render() { document.getElementById('view').innerHTML = views[location.pathname] || '<h1>Not found</h1>'; }
+views['/hashapp#/a'] = '<h1 id="ha-title">Hash view A</h1><p id="ha-text">A text</p>';
+views['/hashapp#/b'] = '<h1 id="hb-title">Hash view B</h1><p id="hb-text">B text</p>';
+function render() { document.getElementById('view').innerHTML = views[location.pathname === '/hashapp' ? '/hashapp' + location.hash : location.pathname] || '<h1>Not found</h1>'; }
+addEventListener('hashchange', render);
 function go(p) { history.pushState({}, '', p); render(); }
 document.addEventListener('click', e => {
   const b = e.target.closest('button');
@@ -651,7 +669,7 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.hits.append((self.command, self.path))
         path = self.path.split("?")[0]
-        if path in ("/", "/orders", "/settings"):
+        if path in ("/", "/orders", "/settings", "/hashapp"):
             self.send(200, APP_SHELL)
         elif path == "/denied":
             self.send(200, "x", headers=[("X-Frame-Options", "DENY"), ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")])
@@ -711,7 +729,7 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         form = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
         self.server.calls.append(form)
         if self.path == "/api/v1/auth/token" and form.get("username") == LOGIN_USER and form.get("password") == LOGIN_PASS:
-            self.send(200, {"access_token": APP_TOKEN, "token_type": "bearer", "expires_in": 3600})
+            self.send(200, {"access_token": APP_TOKEN + self.server.suffix, "token_type": "bearer", "expires_in": self.server.expires})
         else:
             self.send(401, {"detail": "bad credentials"})
 
@@ -719,7 +737,9 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
 def serve(handler):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server.hits, server.calls = [], []
+    server.expires, server.suffix = 3600, ""   # the login answer: lifetime in seconds, and a suffix that makes a renewed token different
     server.daemon_threads = True
+    server.handle_error = lambda *_a: None   # a test that closes a connection early must not print a traceback
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 
@@ -840,6 +860,10 @@ def run_proxy_http(tmp, app, api_srv, proxy, review_dir):
         assert status == 200 and b"Fixture app" in body and h["x-robots-tag"] == "noindex"
         assert hreq(proxy.port, "GET", "/?t=its-an-app-param", {"Cookie": cookie})[0] == 200  # the app can own a t parameter
         assert hreq(proxy.port, "GET", f"//evil.example/x?t={REVIEW_TOKEN}")[1]["location"] == "/evil.example/x"  # no protocol-relative redirect
+        _s, h, _b = hreq(proxy.port, "GET", f"/\\evil.example/x?t={REVIEW_TOKEN}")  # a browser reads "/\\host" as "//host"
+        assert h["location"] == "/evil.example/x", h
+        _s, h, _b = hreq(proxy.port, "GET", f"/__review/?%74={REVIEW_TOKEN}&b=1&t=nope")  # an encoded key is still the token, and must not stay in the URL
+        assert _s == 302 and h["location"] == "/__review/?b=1" and REVIEW_TOKEN not in h["location"], h
 
     @check("proxy: forwards method, body, headers and status, drops hop-by-hop headers and the review cookie")
     def _():
@@ -863,15 +887,23 @@ def run_proxy_http(tmp, app, api_srv, proxy, review_dir):
         assert hreq(proxy.port, "GET", "/apix", {"Cookie": cookie})[0] == 404  # /apix is not under /api: the app answers
         assert len(app.hits) == before + 1
 
-    @check("proxy: rewrites DENY framing headers only when they block same-origin framing, rewrites upstream redirects")
+    @check("proxy: rewrites only X-Frame-Options DENY to SAMEORIGIN, keeps the app CSP as it is, rewrites upstream redirects")
     def _():
         _s, h, _b = hreq(proxy.port, "GET", "/denied", {"Cookie": cookie})
         assert h["x-frame-options"] == "SAMEORIGIN", h
-        assert h["content-security-policy"] == "default-src 'self'; frame-ancestors 'self'", h
+        assert h["content-security-policy"] == "default-src 'self'; frame-ancestors 'none'", h  # not our business
         _s, h, _b = hreq(proxy.port, "GET", "/ok-frame", {"Cookie": cookie})
         assert h["x-frame-options"] == "SAMEORIGIN" and h["content-security-policy"] == "frame-ancestors 'self'", h
         _s, h, _b = hreq(proxy.port, "GET", "/redirect", {"Cookie": cookie})
         assert h["location"] == "/orders" and h["server"] == "review-proxy", h
+
+    @check("proxy: a malformed Content-Length or chunk size gets 400, and the proxy keeps working")
+    def _():
+        head = f"POST /echo HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n"
+        for extra in ("Content-Length: abc\r\n\r\n", "Content-Length: -5\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\nZZ\r\nab\r\n0\r\n\r\n",
+                      "Transfer-Encoding: chunked\r\n\r\n-5\r\nab\r\n0\r\n\r\n"):
+            assert raw(proxy.port, (head + extra).encode())[0] == 400, extra
+        assert hreq(proxy.port, "GET", "/orders", {"Cookie": cookie})[0] == 200
 
     @check("proxy: streams a chunked response instead of buffering it")
     def _():
@@ -968,6 +1000,8 @@ def run_proxy_comments(tmp, review_dir):
         assert bad(text="x" * 4001) == 400 and bad(author="x" * 81) == 400 and bad(where="x" * 201) == 400
         assert bad(path="x" * 1001) == 400 and bad(screen="x" * 65) == 400 and bad(version="x" * 21) == 400
         assert bad(text="   ") == 400 and bad(fx="1") == 400 and bad(fx=float("nan")) == 400 and bad(createdAt="not a date") == 400
+        assert bad(fx=10**400) == 400 and bad(n=10**400) == 400  # the Worker reads these as Infinity: 400, not a dropped connection
+        assert bad(createdAt="0001-01-01T00:00:00+05:00") == 400 and bad(createdAt="9999-12-31T23:59:59-05:00") == 400
         assert bad(surprise=1) == 400 and bad(project="Bad Name") == 400 and bad(id="ab") == 400 and bad(type="other") == 400
         assert call("POST", "", {**ok, "id": "val00099", "replies": [{"id": "rr000001", "author": "Bo", "text": "t"}]})[0] == 201
         assert call("POST", "", {**ok, "id": "val00098", "replies": [{"id": "rr000001", "author": "Bo", "text": "t", "extra": 1}]})[0] == 400
@@ -978,6 +1012,7 @@ def run_proxy_comments(tmp, review_dir):
         status, _h, body = hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck, "Content-Type": "application/json"}, b"[1]")
         assert status == 400 and json.loads(body)["error"] == "body must be an object"
         assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"{not json")[0] == 400
+        assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"[" * 100000)[0] == 400  # nested too deep for the parser
         assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"x" * 200001)[0] == 413  # request size limit
         assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, iter([b"{}"]), chunked=True)[0] == 411
 
@@ -993,6 +1028,18 @@ def run_proxy_comments(tmp, review_dir):
         mk(6, version="v2")
         got = {c["id"]: c["n"] for c in call(query="?project=num-test")[1]["comments"]}
         assert got == {"num00001": 1, "num00003": 3, "num00004": 4, "num00005": 1, "num00006": 1}, got
+
+    @check("proxy API: a number is never used twice, even when the newest comment is deleted")
+    def _():
+        mk = lambda i: call("POST", "", {**ok, "project": "hw-test", "id": f"hw{i:05d}"})
+        nums = lambda: {c["id"]: c["n"] for c in call(query="?project=hw-test")[1]["comments"]}
+        for i in (1, 2, 3):
+            assert mk(i)[0] == 201
+        assert call("DELETE", "?project=hw-test&id=hw00003&author=Ana")[0] == 200
+        assert mk(4)[0] == 201 and nums() == {"hw00001": 1, "hw00002": 2, "hw00004": 4}, nums()
+        for i in (1, 2, 4):
+            assert call("DELETE", f"?project=hw-test&id=hw{i:05d}&author=Ana")[0] == 200
+        assert mk(5)[0] == 201 and nums() == {"hw00005": 5}, nums()  # even an empty list keeps counting
 
     @check("proxy API: concurrent writes keep every comment and unique numbers")
     def _():
@@ -1065,6 +1112,28 @@ def run_proxy_misc(tmp, review_dir):
         finally:
             p.stop()
 
+    @check("proxy: a silent or half-sent request is closed after the idle timeout, before the token gate")
+    def _():
+        p = Proxy(tmp, "idle", review_dir, ["/=http://127.0.0.1:9"], extra=["--idle-timeout", "2"]).start()
+        try:
+            for data in (b"", b"GET / HTTP/1.1\r\nHost: x\r\n", b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 60000\r\n\r\n"):
+                s = socket.create_connection(("127.0.0.1", p.port), timeout=9)
+                t0 = time.time()
+                try:
+                    if data:
+                        s.sendall(data)
+                    s.recv(4096)  # the server closes the connection: b"" or an error answer
+                except socket.timeout:
+                    raise AssertionError(f"the server still waits after 9 s: {data!r}") from None
+                except OSError:
+                    pass
+                finally:
+                    s.close()
+                assert time.time() - t0 < 6, (data, time.time() - t0)
+            assert hreq(p.port, "GET", "/", {})[0] == 403  # still serving
+        finally:
+            p.stop()
+
     @check("proxy: default route is required, reserved prefix and bad routes are refused, weak token is refused")
     def _():
         run = lambda *args, env=None: subprocess.run([sys.executable, str(PROXY), "--port", str(free_port()), "--review-dir", str(review_dir), *args],
@@ -1081,6 +1150,7 @@ def run_proxy_frame(browser, tmp, proxy, app, api_srv, review_dir):
     home = {"id": "home", "title": "Home", "src": "/"}
     orders = {"id": "orders", "title": "Orders", "src": "/orders"}
     (review_dir / "index.html").write_text(frame_page("frame-fix", [home, orders]), encoding="utf-8")
+    (review_dir / "num.html").write_text(frame_page("num-fix", [home]), encoding="utf-8")
     (review_dir / "cross.html").write_text(frame_page("cross-fix", [{"id": "home", "title": "Home", "src": f"http://localhost:{app.server_address[1]}/"}]), encoding="utf-8")
     ctx = browser.new_context(viewport={"width": 1000, "height": 900})
     state = {}
@@ -1236,6 +1306,85 @@ def run_proxy_frame(browser, tmp, proxy, app, api_srv, review_dir):
         expect(p.locator(".cmt-pin")).to_have_count(1, timeout=EXPECT_TIMEOUT)
         expect(p.locator(".cmt-banner")).to_be_visible(timeout=EXPECT_TIMEOUT)
         p.close()
+
+    @check("frame: a javascript: or off-origin screen id from a comment or the URL hash never loads in the iframe")
+    def _():
+        ck = cookie_for(proxy)
+        bad = ["path:javascript:window.top.__pwn=1", "path://evil.example/x", "path:/\\evil.example/x", "path:data:text/html,<script>top.__pwn=1</script>",
+               "path:blob:http://127.0.0.1/x"]
+        for i, sid in enumerate(bad):
+            body = {"project": "frame-fix", "type": "comment", "id": f"xss0000{i}", "text": f"entry {i}", "author": "Eve", "screen": sid, "version": "v1", "where": f"xss entry {i}"}
+            assert comments_api(proxy, ck, "POST", "?project=frame-fix", body)[0] == 201
+        p = ctx.new_page()
+        try:
+            p.goto(f"{proxy.base}/__review/")
+            expect(fl(p).locator("#home-title")).to_be_visible(timeout=EXPECT_TIMEOUT)
+            open_panel(p)
+            for i in range(len(bad)):
+                p.locator(".cmt-item", has_text=f"xss entry {i}").click()
+                p.wait_for_timeout(300)
+                assert p.evaluate("window.__pwn") is None, bad[i]
+                src = p.evaluate("document.getElementById('cmt-frame').getAttribute('src')") or ""
+                assert src.startswith(("/", f"{proxy.base}/")) and not src.startswith("//"), (bad[i], src)
+                assert in_frame(p).evaluate("location.origin") == proxy.base
+            p.evaluate("location.hash = '#screen=path:javascript:window.top.__h=1'")
+            p.wait_for_timeout(400)
+            assert p.evaluate("window.__h") is None
+            assert in_frame(p).evaluate("location.origin") == proxy.base
+        finally:
+            p.close()
+            for i in range(len(bad)):
+                comments_api(proxy, ck, "DELETE", f"?project=frame-fix&id=xss0000{i}&author=Eve")
+
+    @check("frame: a hash route is part of the screen id, so pins do not show on another hash view")
+    def _():
+        p = ctx.new_page()
+        try:
+            p.goto(f"{proxy.base}/__review/")
+            expect(fl(p).locator("#home-title")).to_be_visible(timeout=EXPECT_TIMEOUT)
+            in_frame(p).evaluate("location.href = '/hashapp#/a'")
+            at_screen(p, "path:/hashapp#/a")
+            fl(p).locator("#ha-text").click()
+            save_comment(p, "Hash A comment")
+            p.keyboard.press("Escape")
+            expect(p.locator(".cmt-pin")).to_have_count(1)
+            in_frame(p).evaluate("location.hash = '#/b'")
+            at_screen(p, "path:/hashapp#/b")
+            expect(p.locator(".cmt-pin")).to_have_count(0)
+            in_frame(p).evaluate("history.back()")
+            at_screen(p, "path:/hashapp#/a")
+            expect(p.locator(".cmt-pin")).to_have_count(1)
+            assert p.evaluate("cmt.exportJSON().comments.filter(c => c.text === 'Hash A comment')[0].screen") == "path:/hashapp#/a"
+        finally:
+            p.close()
+
+    @check("frame: shared mode keeps a pin number after the newest comment is deleted, before and after a reload")
+    def _():
+        p = ctx.new_page()
+        labels = lambda: sorted(p.locator(".cmt-pin").evaluate_all("els=>els.map(e=>e.getAttribute('aria-label').split(',')[0])"))
+        try:
+            p.goto(f"{proxy.base}/__review/num.html")
+            expect(fl(p).locator("#home-title")).to_be_visible(timeout=EXPECT_TIMEOUT)
+            for sel, text in (("#home-title", "One"), ("#home-text", "Two")):
+                fl(p).locator(sel).click()
+                save_comment(p, text)
+                p.keyboard.press("Escape")
+            assert labels() == ["Comment 1", "Comment 2"], labels()
+            p.locator('.cmt-pin[aria-label^="Comment 2,"]').click()  # delete the newest
+            p.locator(".cmt-pop").get_by_role("button", name="Delete").first.click()
+            expect(p.locator(".cmt-pin")).to_have_count(1)
+            expect(p.locator(".cmt-status")).to_have_text("Synced", timeout=EXPECT_TIMEOUT)
+            fl(p).locator("#home-box").click()
+            save_comment(p, "Three")
+            p.keyboard.press("Escape")
+            assert labels() == ["Comment 1", "Comment 3"], labels()  # the browser and the server agree on the number
+            expect(p.locator(".cmt-status")).to_have_text("Synced", timeout=EXPECT_TIMEOUT)
+            p.reload()
+            p.wait_for_selector("#cmt-root[data-mode]", state="attached")
+            expect(p.locator(".cmt-pin")).to_have_count(2, timeout=EXPECT_TIMEOUT)
+            assert labels() == ["Comment 1", "Comment 3"], labels()
+        finally:
+            p.close()
     ctx.close()
 
 
@@ -1243,7 +1392,7 @@ def run_proxy_frame(browser, tmp, proxy, app, api_srv, review_dir):
 def frame_template_test():
     assert LAYER.findall(FRAME_TEMPLATE) == LAYER.findall(TEMPLATE)
     cfg = json.loads(re.search(r'id="cmt-config">(.*?)</script>', FRAME_TEMPLATE, re.S).group(1))
-    assert cfg["apiBase"] == "/__review/api/comments" and cfg["frame"]["sameOrigin"] is True and cfg["frame"]["screens"][0]["src"]
+    assert cfg["apiBase"] == "/__review/api/comments" and cfg["frame"]["screens"][0]["src"]
     assert 'id="cmt-frame"' in FRAME_TEMPLATE
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "index.html"
@@ -1273,22 +1422,53 @@ def run_proxy(browser, tmp):
         assert "REVIEW_LOGIN_PASS" in err and LOGIN_USER not in err and REVIEW_TOKEN not in p.out.read_text() + err
         assert LOGIN_PASS not in session.read_text()  # the file holds variable names only
 
-    proxy = Proxy(tmp, "main", review_dir, routes, extra=["--session-config", str(session)],
-                  env={"REVIEW_LOGIN_USER": LOGIN_USER, "REVIEW_LOGIN_PASS": LOGIN_PASS}).start()
+    @check("proxy: auto-login config refuses a literal credential value and never prints it")
+    def _():
+        literal = tmp / "literal.json"
+        literal.write_text(json.dumps({"login": {"route": "/api", "method": "POST", "path": "/x", "encoding": "form", "fields": {"username": "$REVIEW_LOGIN_USER", "password": "hunter2-literal"}},
+                                       "tokenField": "access_token", "store": []}), encoding="utf-8")
+        p = Proxy(tmp, "literal", review_dir, routes, extra=["--session-config", str(literal)], env={"REVIEW_LOGIN_USER": LOGIN_USER}).start(expect_exit=True)
+        assert p.proc.wait(timeout=10) != 0
+        err = p.err.read_text()
+        assert "password" in err and "hunter2-literal" not in err + p.out.read_text()
+
+    env = {"REVIEW_LOGIN_USER": LOGIN_USER, "REVIEW_LOGIN_PASS": LOGIN_PASS}
+    proxy = Proxy(tmp, "main", review_dir, routes, extra=["--session-config", str(session)], env=env).start()
     try:
         run_proxy_http(tmp, app, api_srv, proxy, review_dir)
         run_proxy_frame(browser, tmp, proxy, app, api_srv, review_dir)
+
+        @check("frame: the wrapper renews the app login after the app token expires, when the window gets focus")
+        def _():
+            api_srv.expires = 1
+            p2 = Proxy(tmp, "renew", review_dir, routes, extra=["--session-config", str(session)], env=env).start()
+            c = browser.new_context()
+            try:
+                page = c.new_page()
+                page.goto(f"{p2.base}/__review/?t={REVIEW_TOKEN}")
+                page.wait_for_function("localStorage.getItem('app_token')", timeout=6000)
+                assert page.evaluate("localStorage.getItem('app_token')") == APP_TOKEN
+                api_srv.suffix = "-renewed"
+                time.sleep(1.3)  # the proxy cache lives min(10 minutes, expires_in) = 1 second
+                page.evaluate("dispatchEvent(new Event('focus'))")
+                page.wait_for_function("t => localStorage.getItem('app_token') === t", arg=APP_TOKEN + "-renewed", timeout=6000)
+            finally:
+                api_srv.expires, api_srv.suffix = 3600, ""
+                c.close()
+                p2.stop()
 
         @check("proxy: credentials, tokens and cookies never appear in the proxy output")
         def _():
             out, err = proxy.out.read_text(), proxy.err.read_text()
             assert out.strip() == proxy.link() and len(out.splitlines()) == 1 and REVIEW_TOKEN in out
-            secrets_ = [LOGIN_PASS, APP_TOKEN, cookie_for(proxy).split("=", 1)[1], REVIEW_TOKEN]
-            assert not any(s in err for s in secrets_[:3] + [REVIEW_TOKEN]), err
-            assert not any(s in out for s in secrets_[:3]), out
-            for f in tmp.rglob("*"):
-                if f.is_file() and f.suffix in (".json", ".out", ".err", ".html") and f.name != proxy.out.name:
-                    assert LOGIN_PASS not in f.read_text(errors="ignore"), f
+            secrets_ = [LOGIN_PASS, LOGIN_USER, APP_TOKEN, cookie_for(proxy).split("=", 1)[1]]
+            assert not any(s in err for s in secrets_ + [REVIEW_TOKEN]), err
+            assert not any(s in out for s in secrets_), out
+            for f in tmp.rglob("*"):  # every file the run wrote: logs, stores, configs, pages. Only a .out file holds the share link
+                if f.is_file():
+                    data = f.read_bytes()
+                    for s in secrets_ + ([] if f.suffix == ".out" else [REVIEW_TOKEN]):
+                        assert s.encode() not in data, (f.name, "holds a secret")
     finally:
         proxy.stop()
     run_proxy_comments(tmp, review_dir)

@@ -84,7 +84,7 @@ In the commands below, `SKILL` means the folder that holds this `SKILL.md`.
 
 1. Send the link to the reviewer. Keep the `?k=` part. It opens the comment API.
 2. A link without `?k=` opens the page in local mode. The status says "Saved on this device". A reviewer then thinks the sync failed.
-3. The layer now shows a yellow notice when the page comes from a Worker, the API answers 401, and the link has no key or a wrong key. The notice has a Dismiss button.
+3. The layer shows a yellow notice when the page comes from a Worker, the API answers 401, and the link has no key or a wrong key. The notice has a Dismiss button.
 4. Local comments do not move to the shared store by themselves. On the keyless page, use Download JSON. Open the full link. Use Import JSON.
 5. Tell the reviewer: press `C` to switch between Browse and Comment mode. Click anything to comment. Press `Esc` to close.
 6. The reviewer types a name once. The browser stores it.
@@ -147,7 +147,8 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
 
    1. `route` picks the upstream. `path` is sent to that upstream as written, with no prefix removed.
    2. `encoding` is `form` or `json`. `store.type` is `localStorage`, `sessionStorage`, or `cookie`.
-   3. A value that starts with `$` comes from the environment. The proxy stops at start-up when a variable is missing.
+   3. Every value in `login.fields` must be a `$VARIABLE` name. The proxy stops at start-up when a value is literal or a variable is missing. It prints the field names only. Put a fixed value such as `grant_type` in a variable too.
+   4. The proxy renews the login when the app token expires. The wrapper asks again every 4 minutes and when the window gets focus.
 7. Run the proxy. Set the credentials in the shell, not in a file:
 
    ```bash
@@ -190,7 +191,7 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
 1. The layer runs in the wrapper page. It reads and draws inside the same-origin iframe.
 2. Hover outlines, click blocking, and the CSS path of an anchor use the iframe document.
 3. Pins sit in the wrapper. The layer draws them again on iframe scroll, resize, load, and DOM changes (debounced).
-4. The screen id is `path:` plus the iframe pathname, for example `path:/orders`. The poll reads the pathname every 500 ms. It follows full loads and client-side history changes.
+4. The screen id is `path:` plus the iframe pathname, for example `path:/orders`. A hash route that starts with `#/` is part of it, for example `path:/app#/orders`. The poll reads it every 500 ms. It follows full loads and client-side history changes.
 5. A tab loads its `src` in the iframe. The tab marks itself selected when the pathname matches its `src`. The `id` in `frame.screens` only picks the first tab (`#screen=<id>`).
 6. When the iframe is on another origin, the browser blocks access to its document. A banner says so. Pins cannot attach. The Page comment button still works.
 7. The proxy answers `/__review/session` for auto-login. The wrapper writes the values into its storage, then loads the iframe. The iframe shares that storage.
@@ -201,9 +202,10 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
 2. The cookie is an HMAC of the token. It is HttpOnly, Secure, SameSite Lax, and lasts 7 days.
 3. The proxy adds `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex` to every response.
 4. The proxy sends traffic only to the `--route` upstreams. It refuses absolute-URL request lines and `CONNECT`.
-5. The proxy rewrites `X-Frame-Options: DENY` to `SAMEORIGIN`. It adds `'self'` to a CSP `frame-ancestors` that blocks same-origin framing. It leaves other values alone.
+5. The proxy rewrites `X-Frame-Options: DENY` to `SAMEORIGIN`. It changes no other header value. An app with a CSP `frame-ancestors` rule that blocks the proxy origin needs a change in the review build.
 6. The proxy tunnels WebSocket upgrades after the token check.
 7. The proxy does not log request lines, cookies, tokens, or credentials.
+8. The proxy closes a connection that sends nothing for 30 seconds, also before the token check. Change this with `--idle-timeout`.
 
 ## Comment layer reference
 
@@ -219,7 +221,7 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
 The layer sets `window.cmt` with `exportMarkdown()`, `exportJSON()`, `importJSON(obj)`, `mode()`, and `screen()`.
 `mode()` returns `shared` when the comments API answers (`./api/comments`, or `apiBase` in frame mode), and `local` otherwise.
 Pin numbers are stable. The comment number `n` is set when the comment is created and never changes.
-Numbers count per screen and per version. A delete leaves a gap, and the next comment takes the highest number plus one.
+Numbers count per screen and per version. A number is never used twice. The layer, the Worker, and the proxy each remember the highest number used, so a delete leaves a gap, also when it removes the newest comment.
 In shared mode the server sets `n` (Worker and proxy). In local mode the browser sets it.
 A comment without `n` (from an older layer) gets its number once, in creation order.
 
@@ -237,6 +239,7 @@ A comment without `n` (from an older layer) gets its number once, in creation or
 10. A running app behind the proxy is live. Whoever holds the link gets the rights of the auto-login account. Use a reviewer account with minimal rights and seed data.
 11. Do not run `tailscale serve` or `tailscale funnel` yourself. The human approves and runs them.
 12. Never write login credentials into a file. Pass them as environment variables at run time.
+13. The auto-login token goes into the reviewer's browser storage (`localStorage`, `sessionStorage`, or a cookie that scripts can read). It stays there until the reviewer clears it. Script in the app and anyone who holds the link can read it through `/__review/session`. Use a short-lived token and a reviewer account with minimal rights.
 
 ## Troubleshooting
 
@@ -254,9 +257,9 @@ A comment without `n` (from an older layer) gets its number once, in creation or
 | Claimed a temporary site and now deploys go to the wrong account | The claim made a new account. Set `CLOUDFLARE_ACCOUNT_ID` to that account and deploy with the same worker name |
 | Proxy link shows a 403 page | The link has no valid `?t=`, or the proxy runs with a new token. Send the current link |
 | Banner "This app runs on another origin" | The iframe `src` is on another host. Serve the app through the proxy and use paths in `frame.screens` |
-| The iframe is blank or says it refused to connect | The app sends a framing header that blocks the proxy origin (for example `X-Frame-Options: ALLOW-FROM`). Remove it in the app for the review build |
+| The iframe is blank or says it refused to connect | The app sends a framing rule that blocks the proxy origin (for example `X-Frame-Options: ALLOW-FROM`, or a CSP `frame-ancestors` list). The proxy only turns `DENY` into `SAMEORIGIN`. Remove the rule in the app for the review build |
 | The app shows its login page inside the iframe | The `store` key in `session.json` does not match the key the app reads. Check the app code |
-| Hot reload or WebSocket fails | Use a production build. A dev server often rejects the proxy Host or Origin |
+| Hot reload or WebSocket fails | The proxy tunnels WebSocket upgrades, but a dev server often rejects the proxy Host or Origin. Use a production build |
 | Pins vanish after a deploy of the app | The element path changed. Give stable elements an `id`. Raise `version` in `cmt-config` |
 | Status says "Not saved" | Browser storage is blocked, for example in a private window. Use Copy as Markdown before you leave |
 | A new comment appears late | The page polls every 20 seconds and on window focus. KV can also serve reads up to 60 seconds old |
@@ -269,7 +272,9 @@ A comment without `n` (from an older layer) gets its number once, in creation or
 3. Author names are typed text. Edit and delete rules stop mistakes. They do not stop a determined user.
 4. Frame mode needs one origin. The app must call its API with relative URLs.
 5. Pins attach by CSS path. Lists that the app builds again on each render can lose their pins. Give stable elements an `id`.
-6. A screen id is `path:` plus the pathname, cut to 64 characters. Query strings and hashes do not change the screen.
+6. A screen id is `path:` plus the pathname and a `#/` hash route, cut to 64 characters. Query strings and other hashes do not change the screen. Two paths that share their first 59 characters share one screen.
 7. The proxy talks to upstreams over plain HTTP on the same machine. It does not support `https://` upstreams.
 8. The proxy keeps the browser `Origin` header. An API that checks `Origin` against its own host can reject calls.
 9. The proxy uses the default `Host` of the upstream. Sites that need a custom `Host` need a change in `review-proxy.py`.
+10. In shared mode a new pin shows a number from the browser until the next sync. The server then sets the final number. If two reviewers comment on the same screen and version within one sync (20 seconds), or one reviewer is offline, a pin can get a different number at the sync. After that sync the number does not change.
+11. The proxy has no cap on open connections. It only closes silent ones after the idle timeout.

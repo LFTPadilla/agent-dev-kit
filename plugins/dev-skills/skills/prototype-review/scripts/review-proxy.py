@@ -81,7 +81,11 @@ def num(b, name):
     if name not in b:
         return 0
     v = b[name]
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+    try:
+        ok = not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    except OverflowError:  # an integer too large for a float: the Worker reads it as Infinity
+        ok = False
+    if not ok:
         raise Fail(400, name + " must be a number")
     return v
 
@@ -99,9 +103,9 @@ def when(b):
         v = b["createdAt"]
         try:
             d = datetime.fromisoformat(v.replace("Z", "+00:00"))
-        except (AttributeError, ValueError):
+            d = d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
+        except (AttributeError, ValueError, OverflowError):
             raise Fail(400, "createdAt must be an ISO date") from None
-        d = d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
     return d.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
@@ -121,14 +125,15 @@ def group(c):
     return (c["screen"], c["version"])
 
 
-def next_n(lst, c):
-    return max((x.get("n", 0) for x in lst if group(x) == group(c)), default=0) + 1
+def next_n(lst, c, hw):  # hw: highest number ever used per screen and version, so a delete never frees a number
+    return max(hw.get("|".join(group(c)), 0), max((x.get("n", 0) for x in lst if group(x) == group(c)), default=0)) + 1
 
 
-def backfill(lst):  # old comments without n get the next free number once, in creation order
+def backfill(lst, hw):  # old comments without n get the next free number once, in creation order
     for c in sorted(lst, key=lambda x: (x["createdAt"], x["id"])):
         if not c.get("n"):
-            c["n"] = next_n(lst, c)
+            c["n"] = next_n(lst, c, hw)
+            hw["|".join(group(c))] = c["n"]
 
 
 def find(lst, cid):
@@ -138,7 +143,7 @@ def find(lst, cid):
     raise Fail(404, "comment not found")
 
 
-def create(lst, b):
+def create(lst, b, hw):
     if b.get("type") == "reply":
         exact(b.keys(), REPLY_FIELDS)
         c = find(lst, ident(b.get("commentId"), "commentId"))
@@ -174,7 +179,7 @@ def create(lst, b):
     }
     if any(x["id"] == c["id"] for x in lst):
         raise Fail(409, "comment exists")
-    c["n"] = next_n(lst, c)
+    c["n"] = hw["|".join(group(c))] = next_n(lst, c, hw)
     lst.append(c)
 
 
@@ -258,7 +263,7 @@ class Store:
                 raise Fail(413, "payload too large")
             try:
                 body = json.loads(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: JSON nested too deep
                 raise Fail(400, "invalid JSON") from None
             if not isinstance(body, dict):
                 raise Fail(400, "body must be an object")
@@ -269,18 +274,19 @@ class Store:
             raise Fail(400, "invalid project")
         with self.lock:
             lst = copy.deepcopy(self.data.get(project, []))
-            backfill(lst)
+            hw = dict(self.data.get("n:" + project, {}))  # "n:" cannot be a project name
+            backfill(lst, hw)
             if method == "GET":
                 return 200, {"comments": lst}
             status = 200
             if method == "POST":
-                create(lst, body)
+                create(lst, body, hw)
                 status = 201
             elif method == "PATCH":
                 edit(lst, body)
             else:
                 remove(lst, q)
-            data = dict(self.data, **{project: lst})
+            data = dict(self.data, **{project: lst, "n:" + project: hw})
             self.persist(data)
             self.data = data
             return status, {"ok": True}
@@ -338,6 +344,10 @@ class Session:
             raw = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             sys.exit(f"--session-config: {e}")
+        fields = raw.get("login", {}).get("fields") if isinstance(raw, dict) and isinstance(raw.get("login"), dict) else None
+        literal = sorted(k for k, v in fields.items() if not (isinstance(v, str) and v.startswith("$"))) if isinstance(fields, dict) else []
+        if literal:  # credentials must not sit in a file: only the field names are printed
+            sys.exit("--session-config: every login.fields value must be a $VARIABLE name. Literal values found for: " + ", ".join(literal))
         missing = []
         cfg = resolve_env(raw, missing)
         if missing:
@@ -401,19 +411,8 @@ class Session:
 
 
 # ---- Frame headers ----
-def frame_fix(name, v):  # let the wrapper page frame the app: DENY becomes SAMEORIGIN. A CSP frame-ancestors without 'self' gets 'self'
-    ln = name.lower()
-    if ln == "x-frame-options" and v.strip().upper() == "DENY":
-        return "SAMEORIGIN"
-    if ln == "content-security-policy":
-        out = []
-        for d in v.split(";"):
-            toks = d.split()
-            if toks and toks[0].lower() == "frame-ancestors" and not {"'self'", "*"} & {t.lower() for t in toks[1:]}:
-                d = " frame-ancestors 'self'"
-            out.append(d)
-        return ";".join(out)
-    return v
+def frame_fix(name, v):  # let the wrapper page frame the app: X-Frame-Options DENY becomes SAMEORIGIN. Nothing else changes
+    return "SAMEORIGIN" if name.lower() == "x-frame-options" and v.strip().upper() == "DENY" else v
 
 
 def relay(a, b):  # copy bytes both ways until one side closes. Used for WebSocket
@@ -441,6 +440,7 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 30  # seconds without a byte from the client. Closes slow or silent connections, also before the token gate
     protocol_version = "HTTP/1.1"
     server_version = "review-proxy"
     sys_version = ""
@@ -480,6 +480,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.rfile.read(n)
         self.close_connection = True
 
+    def bad_request(self):
+        self.close_connection = True
+        self.reply(400, b"Bad request")
+
     def forbidden(self):
         self.drain()
         self.reply(403, b"<!doctype html><title>Forbidden</title><p>This review link is missing or no longer valid. Ask for a new link.</p>")
@@ -507,9 +511,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         tokens = [v for k, v in urllib.parse.parse_qsl(query, keep_blank_values=True) if k == "t"]
         if any(hmac.compare_digest(v.encode(), self.server.token.encode()) for v in tokens):
-            rest = "&".join(p for p in query.split("&") if p.split("=", 1)[0] != "t")
+            rest = "&".join(p for p in query.split("&") if urllib.parse.unquote_plus(p.split("=", 1)[0]) != "t")  # same decoding as the token test
             cookie = f"{COOKIE}={self.server.cookie_value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age={COOKIE_AGE}"
-            return self.reply(302, extra=[("Location", "/" + path.lstrip("/") + ("?" + rest if rest else "")), ("Set-Cookie", cookie)])
+            return self.reply(302, extra=[("Location", "/" + path.lstrip("/\\") + ("?" + rest if rest else "")), ("Set-Cookie", cookie)])
         if not self.cookie_ok():
             return self.forbidden()
         if path == PREFIX:
@@ -589,7 +593,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
             headers["Transfer-Encoding"], body, chunked = "chunked", self.chunks(), True
         else:
-            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n < 0:
+                    raise ValueError
+            except ValueError:
+                return self.bad_request()
             if n:
                 headers["Content-Length"], body = str(n), self.sized(n)
             elif self.command in ("POST", "PUT", "PATCH"):
@@ -599,6 +608,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 conn.request(self.command, self.path, body=body, headers=headers, encode_chunked=chunked)
                 resp = conn.getresponse()
+            except ValueError:  # a malformed chunk size in the request body
+                return self.bad_request()
             except (OSError, http.client.HTTPException):
                 self.close_connection = True
                 return self.reply(502, b"<!doctype html><title>Bad gateway</title><p>The app did not answer.</p>")
@@ -617,6 +628,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def chunks(self):  # decode a chunked request body. The upstream call encodes it again
         while True:
             size = int(self.rfile.readline(1024).split(b";")[0].strip() or b"0", 16)
+            if size < 0:
+                raise ValueError
             if size == 0:
                 while self.rfile.readline(65536) not in (b"\r\n", b"\n", b""):
                     pass
@@ -689,6 +702,7 @@ def main(argv=None):
     ap.add_argument("--route", action="append", default=[], metavar="PREFIX=URL", help="repeatable. A default /=URL is required")
     ap.add_argument("--session-config", help="JSON file that describes the server-side auto-login")
     ap.add_argument("--comments-file", help="default: <review-dir>.comments.json, next to the review folder")
+    ap.add_argument("--idle-timeout", type=float, default=30, help="seconds to wait for a client that sends nothing (default 30)")
     ap.add_argument("--public-host", help="public host name for the share link, for example my-pc.tail1234.ts.net")
     a = ap.parse_args(argv)
 
@@ -707,6 +721,7 @@ def main(argv=None):
         if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", host):
             sys.exit("--public-host must be a host name")
 
+    Handler.timeout = a.idle_timeout
     srv = Server(("127.0.0.1", a.port), Handler)
     srv.token, srv.router, srv.session, srv.review_dir, srv.comments_file = token, router, session, review_dir, comments
     srv.cookie_value = hmac.new(token.encode(), b"review-session-v1", hashlib.sha256).hexdigest()

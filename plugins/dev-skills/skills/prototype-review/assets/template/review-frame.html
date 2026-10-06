@@ -24,8 +24,7 @@ body{display:flex;flex-direction:column}
     "screens": [
       { "id": "home", "title": "Home", "src": "/" },
       { "id": "settings", "title": "Settings", "src": "/settings" }
-    ],
-    "sameOrigin": true
+    ]
   }
 }
 </script>
@@ -35,19 +34,25 @@ body{display:flex;flex-direction:column}
 <script>
 // Optional auto-login. review-proxy.py logs in to the app on the server and answers {store:[{type,key,value}]}.
 // This page writes the values into its own storage, which the same-origin iframe shares. Then the layer loads the app.
+// The proxy renews its login when the app token expires. This page asks again every 4 minutes and on window focus.
 // Without --session-config the answer is 404 and nothing happens.
-window.cmtFrameReady = fetch('./session', { credentials: 'same-origin', cache: 'no-store' })
-  .then(function (r) { return r.ok ? r.json() : null; })
-  .then(function (j) {
-    ((j && j.store) || []).forEach(function (s) {
-      try {
-        if (s.type === 'localStorage') localStorage.setItem(s.key, s.value);
-        else if (s.type === 'sessionStorage') sessionStorage.setItem(s.key, s.value);
-        else if (s.type === 'cookie') document.cookie = s.key + '=' + s.value + '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
-      } catch (e) { /* storage blocked: the app shows its login page */ }
-    });
-  })
-  .catch(function () { /* no session endpoint */ });
+function cmtLogin() {
+  return fetch('./session', { credentials: 'same-origin', cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) {
+      ((j && j.store) || []).forEach(function (s) {
+        try {
+          if (s.type === 'localStorage') localStorage.setItem(s.key, s.value);
+          else if (s.type === 'sessionStorage') sessionStorage.setItem(s.key, s.value);
+          else if (s.type === 'cookie') document.cookie = s.key + '=' + s.value + '; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+        } catch (e) { /* storage blocked: the app shows its login page */ }
+      });
+    })
+    .catch(function () { /* no session endpoint */ });
+}
+window.cmtFrameReady = cmtLogin();
+setInterval(cmtLogin, 240000);
+addEventListener('focus', cmtLogin);
 </script>
 <!-- cmt:begin (review layer v3. Do not edit by hand. Upgrade with scripts/inject.py) -->
 <style>
@@ -110,7 +115,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   const CFG = (() => { try { return JSON.parse(document.getElementById('cmt-config').textContent); } catch (e) { return {}; } })();
   const PROJECT = CFG.project || 'prototype', VERSION = CFG.version || 'v1', TITLE = CFG.title || document.title || PROJECT;
   const FRAME = !!CFG.frame, API = CFG.apiBase || './api/comments';   // frame mode: the app under review runs in an iframe of the same origin
-  const KEY = 'cmt:' + PROJECT + ':v2', PKEY = 'cmt:' + PROJECT + ':prefs', QKEY = 'cmt:' + PROJECT + ':q';
+  const KEY = 'cmt:' + PROJECT + ':v2', HKEY = 'cmt:' + PROJECT + ':hw', PKEY = 'cmt:' + PROJECT + ':prefs', QKEY = 'cmt:' + PROJECT + ':q';
   const RKEY = new URLSearchParams(location.search).get('k') || '';
   const LIM = { text: 4000, author: 80, where: 200, path: 1000 };
   let storageOk = true;
@@ -137,10 +142,14 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   // Pin numbers are stable: n is set once at creation and never changes, so a delete does not renumber later pins.
   const byAge = (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
   const grp = c => c.screen + '|' + c.version;
-  const nextN = (list, c) => list.reduce((m, x) => (grp(x) === grp(c) && x.n > m ? x.n : m), 0) + 1;
+  // hw is the highest number ever used per screen and version. A delete never frees a number, so "#3" never points to another comment.
+  let hw = read(HKEY, {});
+  if (!hw || typeof hw !== 'object' || Array.isArray(hw)) hw = {};
+  const nextN = (list, c) => Math.max(+hw[grp(c)] || 0, list.reduce((m, x) => (grp(x) === grp(c) && x.n > m ? x.n : m), 0)) + 1;
+  const used = c => { if (c.n > (+hw[grp(c)] || 0)) hw[grp(c)] = c.n; };
   function backfill(list) { // old comments without n get the next free number, in creation order
     let changed = false;
-    [...list].sort(byAge).forEach(c => { if (!c.n) { c.n = nextN(list, c); changed = true; } });
+    [...list].sort(byAge).forEach(c => { if (!c.n) { c.n = nextN(list, c); used(c); changed = true; } });
     return changed;
   }
 
@@ -148,6 +157,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   let items = read(KEY, []);
   items = (Array.isArray(items) ? items : []).map(clean).filter(Boolean);
   if (backfill(items)) write(KEY, items);
+  items.forEach(used);
   let queue = read(QKEY, []);
   if (!Array.isArray(queue)) queue = [];
   let prefs = read(PKEY, {});
@@ -167,7 +177,8 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   const screens = FRAME ? (Array.isArray(CFG.frame.screens) ? CFG.frame.screens : []).filter(s => s && s.id && s.src).map(s => ({ id: String(s.id), title: String(s.title || s.id), src: String(s.src) }))
     : sections.map(s => ({ id: s.dataset.screen, title: s.dataset.title || s.dataset.screen }));
   const pathId = p => ('path:' + p).slice(0, 64);
-  const srcPath = s => { try { return new URL(s, location.href).pathname; } catch (e) { return s; } };
+  const routeOf = u => u.pathname + (/^#\//.test(u.hash) ? u.hash : '');   // a hash route such as #/orders is part of the screen
+  const srcPath = s => { try { return routeOf(new URL(s, location.href)); } catch (e) { return s; } };
   const screenOf = id => screens.find(s => s.id === id || (FRAME && pathId(srcPath(s.src)) === id));
   const screenTitle = id => (screenOf(id) || { title: id === 'main' ? 'Page' : FRAME && id.startsWith('path:') ? id.slice(5) : id }).title;
   const hashScreen = () => { const m = /[#&]screen=([^&]+)/.exec(location.hash); return m ? decodeURIComponent(m[1]) : ''; };
@@ -234,7 +245,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   function apply(op) {
     const c = items.find(i => i.id === (op.cid || (op.c && op.c.id)));
     if (op.t === 'add') {
-      if (!c) { if (!op.c.n || items.some(i => grp(i) === grp(op.c) && i.n === op.c.n)) op.c.n = nextN(items, op.c); items.push(op.c); }
+      if (!c) { if (!op.c.n || items.some(i => grp(i) === grp(op.c) && i.n === op.c.n)) op.c.n = nextN(items, op.c); items.push(op.c); used(op.c); }
       return;
     }
     if (!c) return;
@@ -249,7 +260,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     if (mode === 'shared') { queue.push(op); write(QKEY, queue); updateStatus('Syncing…'); syncSoon(); }
     render();
   }
-  function save() { write(KEY, items); updateStatus(); }
+  function save() { write(KEY, items); write(HKEY, hw); updateStatus(); }
   function request(op) { // [method, query string, body] for one queued operation
     const base = { project: PROJECT };
     if (op.t === 'add') return ['POST', '', Object.assign(base, op.c, { type: 'comment' })];
@@ -298,6 +309,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
           const before = JSON.stringify(items);
           items = j.comments.map(clean).filter(Boolean);
           backfill(items);
+          items.forEach(used);
           if (JSON.stringify(items) !== before) { save(); render(); }
         }
       }
@@ -394,7 +406,10 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 
   // ---- Frame mode: the app runs in an iframe of the same origin ----
   let started = false, navigating = 0, boundDoc = null, boundObs = null, laterT = 0, pinKey = '', pendingJump = null;
-  const srcOf = id => { const s = screenOf(id); return s ? s.src : id.startsWith('path:') ? id.slice(5) : ''; };
+  // Only http(s) URLs load in the iframe. A screen id from a comment or from the URL hash must also stay on this origin:
+  // "path:javascript:..." would otherwise run a script with the rights of this page. The config is the author's, so it may name another origin.
+  const urlOf = (s, same) => { try { const u = new URL(s, location.href); return /^https?:$/.test(u.protocol) && (!same || u.origin === location.origin) ? u.href : ''; } catch (e) { return ''; } };
+  const srcOf = id => { const s = screenOf(id); return s ? urlOf(s.src) : id.startsWith('path:') ? urlOf(id.slice(5), true) : ''; };
   function gotoFrame(id) {
     const src = srcOf(id);
     if (!src) return;
@@ -409,7 +424,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     if (!started || navigating > Date.now()) return;
     const d = frameDoc();
     let p = null;
-    try { if (d && d.location.protocol !== 'about:') p = d.location.pathname; } catch (e) { /* not readable */ }
+    try { if (d && d.location.protocol !== 'about:') p = routeOf(d.location); } catch (e) { /* not readable */ }
     notice('frame', d ? null : 'This app runs on another origin, so pins cannot attach to its elements. Serve the app and this page from one origin, for example through review-proxy.py. Page comments still work.');
     if (p === null) return;
     const fresh = bindFrame(d);

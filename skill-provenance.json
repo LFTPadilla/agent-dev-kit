@@ -170,6 +170,7 @@
         "node (npm exec wrangler)",
         "python3",
         "Cloudflare account (deploy only)",
+        "tailscale (optional, running-app review)",
         "playwright (tests only)"
       ]
     },

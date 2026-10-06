@@ -119,7 +119,7 @@ skills:
   prototype-review:
     path: "plugins/dev-skills/skills/prototype-review"
     scope: "visualization"
-    requires: [node, python3, uv, playwright (tests only)]
+    requires: [node, python3, uv, playwright (tests only), tailscale (optional, running-app review)]
   security-checklist:
     path: "plugins/dev-skills/skills/security-checklist"
     scope: "security"
