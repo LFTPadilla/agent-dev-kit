@@ -594,7 +594,7 @@ def run_proxy_misc(tmp, review_dir):
             status, h, _b = hreq(p.port, "GET", f"/__review/?t={p.token}")
             assert status == 302 and "set-cookie" in h
             status, _h, body = hreq(p.port, "POST", "/echo", {"Cookie": h["set-cookie"].split(";")[0]})
-            assert status == 502  # nothing listens upstream: a clean 502, no hang, no traceback
+            assert status == 503  # nothing listens upstream: a clean 503 (review paused), no hang, no traceback
         finally:
             p.stop()
 

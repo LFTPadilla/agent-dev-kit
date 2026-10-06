@@ -180,7 +180,7 @@
       "risk": "medium",
       "dependencies": [
         "python3",
-        "tailscale (human runs funnel)",
+        "tailscale (review.py runs funnel after human approval)",
         "playwright (tests only)"
       ]
     },

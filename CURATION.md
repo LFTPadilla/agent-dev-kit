@@ -36,7 +36,7 @@ end and strip: absolute paths, host IPs, account IDs, internal system names
 - [x] playwright-stability
 - [x] live-qa
 - [x] mockup-review — single-file prototype + comment layer on Cloudflare Workers; needs node, wrangler, a Cloudflare account
-- [x] live-app-review — running-app review through a token-gated proxy and Tailscale Funnel; needs python3, tailscale
+- [x] live-app-review — running-app review: `review.py` supervisor, token-gated proxy with mocks, read-only, expiry and reset, Tailscale Funnel; needs python3, tailscale
 - [x] stagehand
 
 ### Languages and frameworks

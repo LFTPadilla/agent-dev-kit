@@ -8,7 +8,7 @@ description: 'Builds a clickable single-file STATIC UI prototype (a mockup) with
 
 Ship one `index.html` that reviewers can click through and comment on.
 The page has a Pastel-like comment layer built in. Cloudflare Workers hosts it.
-See also: `live-app-review` reviews a RUNNING local app through a token-gated proxy.
+See also: `live-app-review` reviews a RUNNING local app. One `review.json` and `review.py up` start the apps and a token-gated proxy. The proxy adds mocks, read-only rules, expiry, a demo reset, and an app version on comments. Both skills share the comment layer in this skill.
 
 ## When to use
 
@@ -134,7 +134,8 @@ Numbers count per screen and per version. A number is never used twice. The laye
 In shared mode the server sets `n` (the Worker). In local mode the browser sets it.
 A comment without `n` (from an older layer) gets its number once, in creation order.
 
-In frame mode the layer also shows a Page comment button. See `live-app-review`.
+In frame mode the layer also shows a Page comment button, tab notes, a viewport selector, and more. See `live-app-review`.
+The frame-only UI does not exist in a static mockup. There `window.cmt.meta()` returns `null` and `window.cmt.viewport()` returns `desktop`.
 
 ## Rules
 

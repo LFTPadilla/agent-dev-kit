@@ -24,6 +24,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `live-app-review` supervisor `review.py` (`up`, `down`, `status`, `logs`, `preflight`, `verify`, `link`) that reads one `review.json`, starts the apps and the proxy detached from the agent shell, turns Tailscale Funnel on and off, and stops a review at its expiry through a watchdog
+- `live-app-review` proxy features: JSON mocks with path patterns and tables, read-only mode with `allowWrite`, a 410 page after expiry, a 503 "Review paused" page, `GET /__review/meta`, a rate-limited `POST /__review/reset`, and an `appVersion` field on comments
+- `live-app-review` and `mockup-review` layer features in frame mode: read-only toast, per-tab notes and highlights, stale-comment actions, a "Reset demo data" button, and a Desktop, Tablet, Mobile viewport selector
+- End-to-end test `live-app-review/scripts/test_e2e.py`, plus `test_proxy.py`, `test_review_cli.py`, `test_layer_frame.py`, and fixtures with a fake `tailscale`
+- `review.py` writes the review token to `.review/token` (mode 0600) so `verify` and `link` can read it. `down` deletes it
+
+### Changed
+- `live-app-review` `SKILL.md` documents the `review.json` workflow, every feature, the rules, and troubleshooting. Funnel now needs human approval before `review.py up --funnel`, and `review.py` never runs `sudo`
+- The proxy answers 503 (was 502) when an app is not reachable, and sends compact JSON
 - `mockup-review` skill: single-file clickable prototype with a built-in comment layer, a Cloudflare Worker comment API, deploy and pull scripts, and a headless layer test
 - `live-app-review` skill: reviews a running local app through `review-proxy.py` (token gate, frame mode, optional auto-login) exposed with Tailscale Funnel, with pin numbers that never change
 - One canonical comment layer in `mockup-review/assets/layer/layer.html`. `inject.py` builds both templates from it, and each test script fails when a template layer drifts

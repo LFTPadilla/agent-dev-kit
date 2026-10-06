@@ -97,7 +97,7 @@ skills:
   live-app-review:
     path: "plugins/dev-skills/skills/live-app-review"
     scope: "visualization"
-    requires: [python3, uv, playwright (tests only), tailscale (human runs funnel)]
+    requires: [python3, uv, playwright (tests only), tailscale (review.py runs funnel after human approval)]
   live-qa:
     path: "plugins/dev-skills/skills/live-qa"
     scope: "quality"

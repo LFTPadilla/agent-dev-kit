@@ -1,13 +1,14 @@
 ---
 name: live-app-review
 tags: ['skill']
-description: 'Reviews a RUNNING local web app with outside stakeholders. A token-gated reverse proxy serves the real app and a wrapper page with a comment layer. The human exposes the proxy with Tailscale Funnel. Comments pin to real elements. Optional auto-login. Triggers on: "review a running app", "share my local app for feedback", "expose localhost for review", "review proxy", "tailscale funnel review link", "comments on the real app", "client reviews my dev build". For a static mockup on Cloudflare, use mockup-review instead.'
+description: 'Reviews a RUNNING local web app with outside stakeholders. One review.json describes the apps, mocks, read-only rules, expiry, and demo reset. review.py starts the apps and a token-gated proxy, detached from the agent shell, and turns Tailscale Funnel on and off. Comments pin to real elements. Triggers on: "review a running app", "share my local app for feedback", "expose localhost for review", "review proxy", "tailscale funnel review link", "comments on the real app", "client reviews my dev build", "review.json", "review.py up". For a static mockup on Cloudflare, use mockup-review instead.'
 ---
 
 # Live App Review
 
 Let a reviewer use your real app and pin comments on real elements.
 The app runs on your machine. `review-proxy.py` sits in front of it. Tailscale Funnel exposes the proxy.
+`review.py` starts and stops all of it from one `review.json`.
 See also: `mockup-review` builds a static single-file mockup and hosts it on Cloudflare Workers.
 
 ## When to use
@@ -24,108 +25,228 @@ Do not use it when:
 
 ## What the skill ships
 
+In this file, `SKILL` means the folder that holds this `SKILL.md`.
+
 | Path | Purpose |
 |---|---|
-| `assets/template/review-frame.html` | Wrapper page. Full-window iframe, the comment layer in frame mode, optional auto-login bootstrap. The layer is built from `mockup-review/assets/layer/layer.html` |
-| `scripts/review-proxy.py` | Token-gated reverse proxy. It also serves the wrapper and the comments API. Python 3 standard library only |
-| `scripts/test_live_app.py` | Headless test of the proxy, frame mode, auto-login, and the layer drift check |
+| `scripts/review.py` | The command line. `up`, `down`, `status`, `logs`, `preflight`, `verify`, `link`. Python 3 standard library only |
+| `scripts/review-proxy.py` | Token-gated reverse proxy. It serves the wrapper, the comments API, mocks, read-only rules, reset, and the expiry page |
+| `scripts/review_verify.py` | Helper for `review.py verify`. It drives headless Chromium |
+| `assets/template/review-frame.html` | Wrapper page. The proxy renders it from `review.json`. The comment layer in it is built from `mockup-review/assets/layer/layer.html` |
+| `tests/fixtures/` | A fixture app, a reset command, a fake `tailscale`, and a complete example `review.json` |
+| `scripts/test_*.py` | Tests. `test_e2e.py` runs the whole stack |
 
 The comment layer has ONE canonical copy: `../mockup-review/assets/layer/layer.html`. Do not edit the layer inside the wrapper.
-To upgrade the layer, run `python3 SKILL/../mockup-review/scripts/inject.py SKILL/assets/template/review-frame.html`.
-In the commands below, `SKILL` means the folder that holds this `SKILL.md`.
+To upgrade it, run `python3 SKILL/../mockup-review/scripts/inject.py SKILL/assets/template/review-frame.html`.
 
 ## Workflow
 
-The reviewer opens one link with a token. The page shows the app inside an iframe and the reviewer pins comments on real elements.
-
 ```text
-reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ──┬─ /__review/  wrapper page + comments API
-                                  token gate, cookie              ├─ /api   ──► API server
-                                                                  └─ /      ──► app server
+reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ──┬─ /__review/  wrapper, comments, meta, reset
+                                  expiry, token gate, cookie      ├─ mocks      answered by the proxy
+                                  mocks, read-only                ├─ /api   ──► API app
+                                                                  └─ /      ──► web app
+review.py up ──► starts the apps, the proxy, Funnel, and a watchdog. Each one runs in its own session.
 ```
 
-### 1. Run it
+### 1. Prepare the app
 
-1. Start the app stack. Use a production build, not a dev server. A dev server checks Host and Origin, pushes hot reload over WebSocket, and can expose source maps and debug pages. A production build also loads faster through a tunnel.
-2. Make the app call its API with relative URLs, for example `/api/...`. The iframe and the wrapper must share one origin. An app that calls `https://other-host/...` breaks.
+1. Use a production build, not a dev server. A dev server checks Host and Origin, pushes hot reload over WebSocket, and can expose debug pages.
+2. Make the app call its API with relative URLs, for example `/api/...`. The iframe and the wrapper must share one origin.
 3. Seed the app with fictional data. Create a reviewer account with the lowest rights that the review needs.
-4. Write the wrapper: `mkdir -p review && cp SKILL/assets/template/review-frame.html review/index.html`.
-5. Edit the `cmt-config` block in `review/index.html`.
-   1. Set `project`, `title`, `version`, and `reviewNote`.
-   2. Keep `apiBase` as `/__review/api/comments`.
-   3. List the screens in `frame.screens`. Each entry has `id`, `title`, and `src` (a path in the app). Each entry becomes a tab and a start URL.
-6. Optional auto-login. Write `session.json` with variable names only:
+4. Write one `review.json` in a review folder. The next section shows an example. The folder is the folder that holds `review.json`.
 
-   ```json
-   {
-     "login": { "route": "/api", "method": "POST", "path": "/api/v1/auth/token", "encoding": "form",
-                "fields": { "username": "$REVIEW_LOGIN_USER", "password": "$REVIEW_LOGIN_PASS" } },
-     "tokenField": "access_token",
-     "store": [ { "type": "localStorage", "key": "<the key your app reads>", "value": "{token}" } ]
-   }
-   ```
+### 2. Write review.json
 
-   1. `route` picks the upstream. `path` is sent to that upstream as written, with no prefix removed.
-   2. `encoding` is `form` or `json`. `store.type` is `localStorage`, `sessionStorage`, or `cookie`.
-   3. Every value in `login.fields` must be a `$VARIABLE` name. The proxy stops at start-up when a value is literal or a variable is missing. It prints the field names only. Put a fixed value such as `grant_type` in a variable too.
-   4. The proxy renews the login when the app token expires. The wrapper asks again every 4 minutes and when the window gets focus.
-7. Run the proxy. Set the credentials in the shell, not in a file:
+Relative paths in `review.json` resolve against the review folder. `review.py` rejects unknown keys with exit code 2.
 
-   ```bash
-   REVIEW_LOGIN_USER=<reviewer account> REVIEW_LOGIN_PASS=<its password> \
-   python3 SKILL/scripts/review-proxy.py --port 8787 --review-dir review \
-     --route /=http://127.0.0.1:3000 --route /api=http://127.0.0.1:8000 \
-     --session-config session.json --public-host <your-node>.<tailnet>.ts.net
-   ```
+```json
+{
+  "project": "demo-shop",
+  "title": "Demo shop review",
+  "reviewVersion": "v1",
+  "reviewNote": "Sample data only. Do not enter real personal data.",
+  "publicHost": null,
+  "funnel": { "enabled": false, "port": 443 },
+  "proxy": { "port": 8787, "envFile": ".review.env" },
+  "apps": [
+    { "name": "api", "port": 8000, "command": ["python3", "serve_api.py", "--port", "{port}"],
+      "envFile": ".review.env", "health": { "url": "http://127.0.0.1:{port}/health", "timeoutSeconds": 60 } },
+    { "name": "web", "port": 3000, "command": ["npm", "run", "start", "--", "--port", "{port}"] }
+  ],
+  "routes": { "/": "web", "/api": "api" },
+  "session": {
+    "login": { "route": "/api", "method": "POST", "path": "/api/login", "encoding": "json",
+               "fields": { "username": "$REVIEW_LOGIN_USER", "password": "$REVIEW_LOGIN_PASS" } },
+    "tokenField": "access_token",
+    "store": [ { "type": "localStorage", "key": "app_token", "value": "{token}" } ]
+  },
+  "readOnly": true,
+  "allowWrite": [ { "method": "POST", "path": "/api/orders" } ],
+  "mocks": [
+    { "method": "GET", "path": "/api/reports/{id}", "by": "id",
+      "table": { "1": { "json": { "id": 1, "title": "Sample report" } } },
+      "status": 404, "json": { "detail": "no such report" } }
+  ],
+  "ttl": "7d",
+  "appVersion": { "command": ["git", "rev-parse", "--short", "HEAD"] },
+  "reset": { "command": ["python3", "reset_demo_data.py"], "timeoutSeconds": 120 },
+  "frame": {
+    "screens": [
+      { "id": "home", "title": "Home", "src": "/", "note": "Start here. Press C to comment." },
+      { "id": "orders", "title": "Orders", "src": "/orders", "highlight": "#order-1" }
+    ]
+  }
+}
+```
 
-   1. The proxy prints one line on stdout: the share link `https://<host>/__review/?t=<token>`. It prints the link once. It never writes the link to a file.
-   2. Without `--public-host`, the link is `http://127.0.0.1:<port>/__review/?t=<token>`.
-   3. To keep the link out of log files, run the proxy in a terminal that the human can read. Or set `REVIEW_TOKEN` yourself (16 to 200 characters from `A-Z a-z 0-9 _ . ~ -`) and send stdout to `/dev/null`.
-   4. Use a new token for each review. A new token makes every old link and cookie invalid.
-8. Test on the machine: open the local link. Check the login, the tabs, and one comment. Reload. Confirm the pin returns.
-9. Get the human to approve the exposure. Then ask the human to run these commands. Do not run them yourself:
+The file `tests/fixtures/review.json` is the full reference. It uses every key.
 
-   ```bash
-   tailscale serve --bg --https=443 http://127.0.0.1:8787     # optional: tailnet only, to test from another device first
-   tailscale funnel --bg --https=443 http://127.0.0.1:8787    # public on the internet
-   tailscale funnel status
-   ```
+| Key | Meaning |
+|---|---|
+| `project`, `title`, `reviewVersion`, `reviewNote` | Names that the wrapper shows. `reviewVersion` is the review round, not the app version |
+| `publicHost` | Public host name. When `null` and Funnel is on, `review.py` reads it from `tailscale status --json` |
+| `funnel` | `enabled` and `port` (443, 8443, or 10000). `up --funnel` and `up --no-funnel` override `enabled` |
+| `proxy` | `port`, `idleTimeout`, `upstreamTimeoutSeconds`, `commentsFile`, `envFile`. The proxy binds `127.0.0.1` only |
+| `apps` | One item per app. An item without `command` is external. `review.py` does not start or stop it |
+| `routes` | Path prefix to an app name or to `http://127.0.0.1:<port>`. The key `/` is required |
+| `session` | Auto-login. Every login field is a `$VARIABLE` name (see "Keep credentials in a 0600 env file") |
+| `readOnly`, `allowWrite` | Write rules. See "Read-only" |
+| `mocks`, `mocksFile` | Answers that the proxy gives itself. See "Mocks" |
+| `expiresAt` or `ttl` | End of the review. Set one, not both |
+| `appVersion` | A string, or `{"command": [...]}` that prints the version. Shown on comments |
+| `reset` | Command that puts the demo data back. See "Reset" |
+| `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note` and `highlight` |
 
-   1. Run `tailscale serve --help` and `tailscale funnel --help` first. The syntax changes between versions. Version 1.102.3 takes the target on the `funnel` command. Older versions used `tailscale funnel 443 on`.
-   2. Funnel needs HTTPS certificates and the `funnel` node attribute in the tailnet policy. Funnel allows ports 443, 8443, and 10000.
-   3. `tailscale funnel status` shows the public host name. Use it for `--public-host`.
-10. Verify from outside the tailnet, for example from a phone on mobile data.
-    1. `https://<host>/` without the token must answer 403.
-    2. The share link must open the app in the wrapper.
-11. Send the link. Tell the reviewer to press `C` for Comment mode and to click any element.
-12. Collect comments. Open the wrapper and use Copy as Markdown or Download JSON. The proxy also stores comments in `review.comments.json`, next to the `review` folder.
-13. Tear down:
-    1. Stop the proxy with Ctrl+C.
-    2. `tailscale funnel reset`
-    3. `tailscale serve reset`
-    4. Stop the app stack. Delete `session.json` and the reviewer account.
-    5. Keep or delete `review.comments.json` after you pull the comments.
+In an `argv` list and in an app `env` value, the text `{port}` becomes the app port.
+No command runs through a shell.
 
-### 2. How frame mode works
+### 3. Keep credentials in a 0600 env file
+
+1. Write `KEY=VALUE` lines in an env file, for example `.review.env`. Use no quotes and no `$` expansion.
+2. Run `chmod 600 .review.env`. `review.py` refuses a file that is not yours, or that has a group or world permission bit. It exits with code 3.
+3. Name the file in `proxy.envFile` (the login values for `session`) and in `apps[].envFile` (what an app reads).
+4. Every value in `session.login.fields` must be a `$VARIABLE` name. A literal value is a security refusal.
+5. `apps[].env` is for non-secret values only. A key that looks like a secret (pass, secret, token, key, credential, auth) is a security refusal.
+6. Keep the env file out of git.
+
+### 4. Run it
+
+All commands take `-C <review folder>`. Without it, they use the current folder.
+
+| Command | What it does |
+|---|---|
+| `review.py preflight [--funnel]` | Checks the config, env files, ports, and the Tailscale setup. Each failed check prints its fix |
+| `review.py up [--funnel \| --no-funnel]` | Runs preflight, starts the apps in order, the proxy, Funnel, and a watchdog when an expiry is set. Prints the status table and the share link once |
+| `review.py status [--json]` | Shows each component, its state, and the time left. Exit code 1 when one is not healthy |
+| `review.py logs [NAME] [-n N] [-f]` | Shows the log of `proxy`, `watchdog`, or an app. Without NAME it shows all |
+| `review.py verify [--local]` | Opens the link like a reviewer. It checks the gate, the cookie, and the headers. Then it loads each tab in headless Chromium and saves one PNG per tab |
+| `review.py link` | Prints the share link again |
+| `review.py down` | Turns Funnel off, stops the watchdog, the proxy, and the managed apps. It is safe to run twice |
+
+1. Run `review.py preflight --funnel`. Fix every FAIL.
+2. Run `review.py up` without Funnel. Open the local link. Check the login, the tabs, and one comment.
+3. Get the human to approve the public exposure. Funnel is public on the internet. Never run `up --funnel` without that approval.
+4. Run `review.py up --funnel`. The command runs `tailscale funnel --bg`. It never runs `sudo`. It never runs `tailscale serve` and never `funnel reset`.
+5. Run `review.py verify`. It resolves the host with DNS over HTTPS, connects to the public IP, and renders each tab.
+6. Send the link. Tell the reviewer to press `C` for Comment mode and to click any element.
+7. Collect comments. Open the wrapper and use Copy as Markdown or Download JSON. The proxy also stores them in `.review/comments.json`.
+8. Run `review.py down`. Delete the reviewer account and the env file.
+
+Exit codes: 0 success, 1 a check failed, 2 usage or invalid config, 3 security refusal, 4 an app or the proxy did not become healthy, 5 a Tailscale command failed, 6 nothing is running.
+
+`review.py` starts every component with `start_new_session`. Each component leads its own session, so it survives the agent shell.
+Runtime files live in `<review>/.review/`. The folder has mode 0700 and a `.gitignore` with `*`.
+
+### 5. The share link and the token
+
+1. `review.py up` writes the token to `.review/token` (mode 0600). It prints the share link once. `verify` and `link` read the token from that file.
+2. No log, `state.json`, or message holds the token. `down` deletes the token file.
+3. Treat the link as a password. Whoever holds it gets the rights of the auto-login account.
+4. Every `up` makes a new token. A new token makes every old link and cookie invalid.
+
+## Features
+
+### Mocks
+
+A mock is an answer that the proxy gives itself. The app is not called. A mock beats routes and the read-only check.
+
+1. A rule has `method` (default `GET`, or `*`), `path`, and `json` or `table`. It can have `status` (default 200).
+2. A `path` segment `{name}` matches exactly one segment. Other segments are literal.
+3. With `by` and `table`, the value of the named segment picks an entry. A miss gives the rule's own `status` and `json`.
+4. The most specific rule wins: more literal segments, then more literal characters, then an exact method, then the earlier rule.
+5. `mocksFile` names a JSON file with a rule array. Inline rules come first.
+6. A mock never matches a path under `/__review`.
+
+### Read-only
+
+1. `readOnly` defaults to `true` with `review.json`. The proxy answers POST, PUT, PATCH, and DELETE to an app with 403 and the header `X-Review-Read-Only: 1`.
+2. `allowWrite` lists `{method, path}` pairs that pass. The path uses the same pattern syntax as mocks.
+3. The auto-login call and the `/__review/` routes are never blocked. GET, HEAD, OPTIONS, and WebSocket upgrades are never blocked.
+4. The layer shows a toast in the wrapper when a request gets that 403: `Read-only review: this change was not sent to the app.`
+5. Set `"readOnly": false` only when the app holds sample data and the reviewers must write.
+
+### Expiry
+
+1. Set `ttl` (for example `7d` or `36h`) or `expiresAt` (ISO 8601). `ttl` counts from the moment of `review.py up`.
+2. After that time, the proxy answers every request with 410 and the page "This review has ended".
+3. A watchdog runs the `down` logic at the expiry time. It stops the proxy and turns Funnel off. A reviewer then sees a connection error, not the 410 page.
+4. `status` shows the time left.
+
+### Paused page
+
+When an app refuses a connection or times out before it sends headers, the proxy answers 503 with `Retry-After: 30`.
+A browser gets the page "Review paused, try again later". Other clients get JSON `{"detail":"review paused","retryAfterSeconds":30}`.
+
+### App version on comments
+
+1. `GET /__review/meta` answers `version`, `expiresAt`, `readOnly`, and `resetEnabled`.
+2. A new comment stores the app version.
+3. A comment from an older version is stale. Its pin has a dashed ring, and a tag "from <version>" shows.
+4. A stale comment has two buttons. "Still an issue" adds a reply. "Resolved in <version>" adds a reply and resolves the comment.
+
+### Per-tab notes and highlights
+
+1. `note` shows as plain text under the tab bar when that tab is active.
+2. `highlight` is a CSS selector. The layer outlines each match in the iframe. The Highlights button turns it on and off, and the layer remembers the choice.
+
+### Reset
+
+1. Set `reset.command` (an argv list). The wrapper then shows a "Reset demo data" button.
+2. The button asks first. The command runs once for the whole proxy, at most once every 30 seconds.
+3. **Reset is visible to every reviewer.** It puts the shared app data back to its start state. Comments stay. Tell all reviewers before you use it.
+4. The command runs without a shell, with the proxy environment minus `REVIEW_TOKEN`. Its output goes to `.review/reset.log`.
+5. Request data never reaches the command.
+
+### Viewport selector
+
+The toolbar has Desktop, Tablet (834 by 1112), and Mobile (390 by 844) buttons. The iframe resizes and pins move with their elements. The layer remembers the choice.
+
+## How frame mode works
 
 1. The layer runs in the wrapper page. It reads and draws inside the same-origin iframe.
-2. Hover outlines, click blocking, and the CSS path of an anchor use the iframe document.
-3. Pins sit in the wrapper. The layer draws them again on iframe scroll, resize, load, and DOM changes (debounced).
-4. The screen id is `path:` plus the iframe pathname, for example `path:/orders`. A hash route that starts with `#/` is part of it, for example `path:/app#/orders`. The poll reads it every 500 ms. It follows full loads and client-side history changes.
-5. A tab loads its `src` in the iframe. The tab marks itself selected when the pathname matches its `src`. The `id` in `frame.screens` only picks the first tab (`#screen=<id>`).
-6. When the iframe is on another origin, the browser blocks access to its document. A banner says so. Pins cannot attach. The Page comment button still works.
-7. The proxy answers `/__review/session` for auto-login. The wrapper writes the values into its storage, then loads the iframe. The iframe shares that storage.
+2. Pins sit in the wrapper. The layer draws them again on iframe scroll, resize, load, and DOM changes.
+3. The screen id is `path:` plus the iframe pathname. A hash route that starts with `#/` is part of it.
+4. A tab loads its `src`. The `id` only picks the first tab (`#screen=<id>`).
+5. When the iframe is on another origin, the browser blocks access. A banner says so. The Page comment button still works.
+6. The proxy answers `/__review/session` for auto-login. The wrapper writes the values into its storage, then loads the iframe.
 
-### 3. Proxy rules
+## Proxy rules
 
-1. Every request needs the `review_session` cookie. A request with `?t=<token>` sets the cookie and redirects to the same URL without `t`. Other requests get 403 and never reach the app.
+1. The proxy checks the expiry first. Then it checks the cookie. Every request needs the `review_session` cookie. A request with `?t=<token>` sets the cookie and redirects to the same URL without `t`. Other requests get 403.
 2. The cookie is an HMAC of the token. It is HttpOnly, Secure, SameSite Lax, and lasts 7 days.
 3. The proxy adds `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex` to every response.
-4. The proxy sends traffic only to the `--route` upstreams. It refuses absolute-URL request lines and `CONNECT`.
-5. The proxy rewrites `X-Frame-Options: DENY` to `SAMEORIGIN`. It changes no other header value. An app with a CSP `frame-ancestors` rule that blocks the proxy origin needs a change in the review build.
+4. The proxy sends traffic only to the `routes` upstreams. It refuses absolute-URL request lines and `CONNECT`.
+5. The proxy rewrites `X-Frame-Options: DENY` to `SAMEORIGIN`. It changes no other header value.
 6. The proxy tunnels WebSocket upgrades after the token check.
 7. The proxy does not log request lines, cookies, tokens, or credentials.
-8. The proxy closes a connection that sends nothing for 30 seconds, also before the token check. Change this with `--idle-timeout`.
+8. The proxy closes a connection that sends nothing for 30 seconds. Change this with `proxy.idleTimeout`.
+
+## Manual mode (no review.json)
+
+`review-proxy.py` still works alone with the older flags: `--review-dir`, `--route`, `--session-config`, `--public-host`, `--comments-file`, `--port`, `--idle-timeout`.
+Without `--config`, read-only is off, and there are no mocks, no expiry, and no reset.
+Use `review-proxy.py --help` for the full list. You then start the apps and run Funnel yourself.
 
 ## Comment layer reference
 
@@ -138,42 +259,68 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
 | Filter, version, export, import | Panel button "Comments (n)" |
 | Comment on the whole page | Bar button "Page comment" |
 
-The layer sets `window.cmt` with `exportMarkdown()`, `exportJSON()`, `importJSON(obj)`, `mode()`, and `screen()`.
-`mode()` returns `shared` when the comments API (`apiBase`) answers, and `local` otherwise.
-Pin numbers are stable. The proxy sets the number `n` when it stores a comment. Numbers count per screen and per version. A number is never used twice, so a delete leaves a gap.
+The layer sets `window.cmt` with `exportMarkdown()`, `exportJSON()`, `importJSON(obj)`, `mode()`, `screen()`, `meta()`, and `viewport()`.
+`mode()` returns `shared` when the comments API answers, and `local` otherwise.
+Pin numbers are stable. The proxy sets the number when it stores a comment. A number is never used twice.
 
 ## Rules
 
-1. Use sample data only. Seed the app with fictional data. Put no real client names, people, emails, or credentials in the app.
-2. Treat the review link as a password. Whoever holds the link gets the rights of the auto-login account. Use a reviewer account with minimal rights.
-3. Never write the proxy token into the repo, a doc, or a commit.
-4. Do not run `tailscale serve` or `tailscale funnel` yourself. The human approves and runs them.
-5. Never write login credentials into a file. Pass them as environment variables at run time.
-6. The auto-login token goes into the reviewer's browser storage (`localStorage`, `sessionStorage`, or a cookie that scripts can read). It stays there until the reviewer clears it. Script in the app and anyone who holds the link can read it through `/__review/session`. Use a short-lived token and a reviewer account with minimal rights.
-7. Use a new token for each review. Tear down after the review.
+1. Use sample data only. Put no real client names, people, emails, or credentials in the app.
+2. Keep `readOnly` on, unless the review needs writes. Add only the needed pairs to `allowWrite`.
+3. Set an expiry (`ttl` or `expiresAt`) for every review that uses Funnel.
+4. Get the human to approve before `up --funnel`. Funnel is public on the internet.
+5. Credentials go only in an env file with mode 0600, or in the shell environment. Never write them in `review.json`.
+6. Never write the token into the repo, a doc, or a commit.
+7. Tell every reviewer before you press Reset. It changes the data for all of them.
+8. The auto-login token goes into the reviewer's browser storage. Use a short-lived token and a reviewer account with minimal rights.
+9. Run `review.py down` after the review. Delete the reviewer account.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| Proxy link shows a 403 page | The link has no valid `?t=`, or the proxy runs with a new token. Send the current link |
-| Banner "This app runs on another origin" | The iframe `src` is on another host. Serve the app through the proxy and use paths in `frame.screens` |
-| The iframe is blank or says it refused to connect | The app sends a framing rule that blocks the proxy origin (for example `X-Frame-Options: ALLOW-FROM`, or a CSP `frame-ancestors` list). The proxy only turns `DENY` into `SAMEORIGIN`. Remove the rule in the app for the review build |
-| The app shows its login page inside the iframe | The `store` key in `session.json` does not match the key the app reads. Check the app code |
-| Hot reload or WebSocket fails | The proxy tunnels WebSocket upgrades, but a dev server often rejects the proxy Host or Origin. Use a production build |
-| Pins vanish after a deploy of the app | The element path changed. Give stable elements an `id`. Raise `version` in `cmt-config` |
-| Status says "Not saved" | Browser storage is blocked, for example in a private window. Use Copy as Markdown before you leave |
-| A new comment appears late | The page polls every 20 seconds and on window focus |
+| `up` exits 5 and prints `Run once: sudo tailscale set --operator=$USER` | Your user is not the Tailscale operator. Run that line once yourself. Then run `review.py up` again. `review.py` never runs `sudo` |
+| `preflight` says `Funnel is off for this node` | Turn on HTTPS and add the `funnel` node attribute in the tailnet policy |
+| `preflight` says `port <n> is in use` | Stop that process or change `proxy.port` or the app `port`. If an old review holds the port, run `review.py down` |
+| Apps or proxy die after some time, for example under memory pressure | A process that belongs to the agent shell is killed with it. Use `review.py up`. It starts each component in its own session. Check with `review.py status`, and restart with `up` |
+| `status` says `stale: run review.py down` | The processes died and the state file is left. Run `review.py down`, then `up` |
+| `up` exits 4 | An app or the proxy was not healthy. `review.py` prints the last log lines. Run `review.py logs <name>` |
+| `up` exits 3 | An env file has group or world permissions, or a secret is in `review.json`. Run `chmod 600 <file>`. Move the value to the env file |
+| `up` exits 2 | `review.json` is invalid. The message names the key |
+| Reviewer sees "This review has ended" | The expiry time passed. Run `down`, set a new `ttl`, and run `up` again for a new link |
+| Reviewer sees "Review paused" | An app is down. Run `review.py status` and `review.py logs <name>` |
+| No read-only toast, but the write fails | The app saved `window.fetch` before the layer wrapped it. The 403 still reaches the app. Check the app's error message |
+| Banner "This app runs on another origin" | The iframe `src` is on another host. Use paths in `frame.screens` |
+| The iframe is blank or says it refused to connect | The app sends `X-Frame-Options: ALLOW-FROM` or a CSP `frame-ancestors` list. The proxy only turns `DENY` into `SAMEORIGIN`. Remove the rule in the review build |
+| The app shows its login page inside the iframe | The `store` key in `session` does not match the key the app reads |
+| Pins vanish after a deploy of the app | The element path changed. Give stable elements an `id`. Raise `reviewVersion` |
+| `verify` row says `Chromium not found` | Set `CHROMIUM` to the browser path |
 
 ## Known limits
 
 1. The proxy stores comments in one JSON file with one lock. The cap is 500 comments and 100 replies per comment.
 2. Author names are typed text. Edit and delete rules stop mistakes. They do not stop a determined user.
 3. Frame mode needs one origin. The app must call its API with relative URLs.
-4. Pins attach by CSS path. Lists that the app builds again on each render can lose their pins. Give stable elements an `id`.
-5. A screen id is `path:` plus the pathname and a `#/` hash route, cut to 64 characters. Query strings and other hashes do not change the screen. Two paths that share their first 59 characters share one screen.
+4. Pins attach by CSS path. Lists that the app builds again on each render can lose their pins.
+5. A screen id is `path:` plus the pathname and a `#/` hash route, cut to 64 characters.
 6. The proxy talks to upstreams over plain HTTP on the same machine. It does not support `https://` upstreams.
 7. The proxy keeps the browser `Origin` header. An API that checks `Origin` against its own host can reject calls.
-8. The proxy uses the default `Host` of the upstream. Sites that need a custom `Host` need a change in `review-proxy.py`.
-9. A new pin shows a number from the browser until the next sync. The proxy then sets the final number. If two reviewers comment on the same screen and version within one sync (20 seconds), or one reviewer is offline, a pin can get a different number at the sync. After that sync the number does not change.
+8. The proxy uses the default `Host` of the upstream.
+9. A new pin shows a number from the browser until the next sync (20 seconds). Then the proxy sets the final number.
 10. The proxy has no cap on open connections. It only closes silent ones after the idle timeout.
+11. The read-only toast needs the app to call `fetch` or `XMLHttpRequest` after the iframe loads.
+12. Public `verify` connects to a real TLS port. Only the DNS step and `verify --local` have automatic tests.
+
+## Tests
+
+Run from the repository root:
+
+```bash
+uv run --with playwright python plugins/dev-skills/skills/live-app-review/scripts/test_live_app.py
+uv run --with playwright python plugins/dev-skills/skills/live-app-review/scripts/test_layer_frame.py
+uv run --with playwright python plugins/dev-skills/skills/live-app-review/scripts/test_e2e.py
+python3 plugins/dev-skills/skills/live-app-review/scripts/test_proxy.py
+python3 plugins/dev-skills/skills/live-app-review/scripts/test_review_cli.py
+```
+
+The tests use a fake `tailscale`. They never touch a real tailnet, Docker, or Cloudflare.
