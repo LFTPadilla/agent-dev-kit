@@ -35,6 +35,7 @@ end and strip: absolute paths, host IPs, account IDs, internal system names
 - [x] security-checklist
 - [x] playwright-stability
 - [x] live-qa
+- [x] prototype-review — single-file prototype + comment layer on Cloudflare Workers; needs node, wrangler, a Cloudflare account
 - [x] stagehand
 
 ### Languages and frameworks

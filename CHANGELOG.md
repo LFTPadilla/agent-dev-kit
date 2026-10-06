@@ -24,6 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- `prototype-review` skill: single-file clickable prototype with a built-in comment layer, a Cloudflare Worker comment API, deploy and pull scripts, and a headless layer test
 - Opt-in Jev Review wiring (`scripts/install-jev-review.sh`) for Hermes and Codex
 - `docs/jev/` as the single source of truth for the Jev Review loop, install, and harness map
 

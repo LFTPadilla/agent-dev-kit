@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prototype</title>
+<!-- Self-contained prototype: no external scripts, fonts or images. Sample data only. -->
+<style>
+/* PROTOTYPE STYLES: replace freely. The review layer does not depend on them. */
+body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1f2937;background:#f8fafc}
+main{max-width:960px;margin:0 auto;padding:24px 16px 120px}
+h1{margin:0 0 4px;font-size:28px}
+.lead{margin:0 0 24px;color:#64748b}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-bottom:24px}
+.card{padding:16px;background:#fff;border:1px solid #e2e8f0;border-radius:12px}
+.card b{display:block;font-size:28px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #e2e8f0}
+button.primary{padding:10px 16px;border:0;border-radius:8px;background:#0f766e;color:#fff;font:inherit}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input,select{width:100%;max-width:360px;padding:8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit}
+</style>
+<script type="application/json" id="cmt-config">
+{ "project": "my-prototype", "title": "My prototype", "version": "v1", "reviewNote": "Sample data only. Nothing on this page is real." }
+</script>
+</head>
+<body>
+<!-- proto:begin  WRITE SCREENS HERE.
+     One <section data-screen="id" data-title="Tab title"> per screen.
+     With more than one screen, the layer adds a tab bar and keeps the screen in the URL hash (#screen=id).
+     With no data-screen section, the whole page is one screen. Give stable elements an id so comments survive edits. -->
+<main>
+  <section data-screen="overview" data-title="Overview">
+    <h1 id="overview-title">Overview</h1>
+    <p class="lead">Short sentence that says what this screen is for.</p>
+    <div class="cards">
+      <div class="card">Open items <b>12</b></div>
+      <div class="card">Done this week <b>34</b></div>
+      <div class="card">Average time <b>2.4 days</b></div>
+    </div>
+    <table>
+      <thead><tr><th>Name</th><th>Status</th><th>Owner</th></tr></thead>
+      <tbody>
+        <tr><td>Sample item A</td><td>Open</td><td>Person 1</td></tr>
+        <tr><td>Sample item B</td><td>Done</td><td>Person 2</td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section data-screen="details" data-title="Details">
+    <h1 id="details-title">Details</h1>
+    <p class="lead">Second screen. Delete it when the prototype needs only one.</p>
+    <form onsubmit="return false">
+      <label for="f-name">Name</label><input id="f-name" value="Sample item A">
+      <label for="f-status">Status</label><select id="f-status"><option>Open</option><option>Done</option></select>
+      <p><button class="primary" type="button">Save changes</button></p>
+    </form>
+  </section>
+</main>
+<!-- proto:end -->
+
+<!-- cmt:begin (review layer v2. Do not edit by hand. Upgrade with scripts/inject.py) -->
+<style>
+.cmt-ui,.cmt-ui *{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+html.cmt-on *{cursor:crosshair!important}
+html.cmt-on .cmt-ui,html.cmt-on .cmt-ui *{cursor:auto!important}
+html.cmt-on .cmt-ui button,html.cmt-on .cmt-ui label,html.cmt-on .cmt-ui select{cursor:pointer!important}
+cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:2147483050;padding:6px 8px;background:#fff;border-bottom:1px solid #d4d4d8}
+.cmt-tab{min-height:36px;padding:0 14px;border:0;border-radius:8px;background:none;color:#18181b;font:500 14px system-ui,sans-serif}
+.cmt-tab[aria-selected=true]{background:#e8efff;color:#1447e6;font-weight:700}
+.cmt-hl{display:none;position:absolute;z-index:2147482900;pointer-events:none;outline:1px solid #155dfc;outline-offset:-1px;background:rgba(21,93,252,.06)}
+.cmt-bar{position:fixed;left:8px;right:8px;bottom:12px;margin:0 auto;width:fit-content;z-index:2147483300;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;max-width:calc(100vw - 16px);padding:8px;background:#fff;border:1px solid #d4d4d8;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:14px;color:#18181b}
+.cmt-note{flex-basis:100%;text-align:center;font-size:12px;color:#52525c}
+.cmt-note:empty{display:none}
+.cmt-status{font-size:12px;color:#52525c}
+.cmt-btn{min-height:36px;padding:0 12px;border:1px solid #d4d4d8;border-radius:8px;background:#fff;color:#18181b;font:500 14px system-ui,sans-serif}
+.cmt-btn:hover{background:#f4f4f5}
+.cmt-sm{min-height:36px;padding:0 10px;font-size:13px}
+.cmt-btn:focus-visible,.cmt-pin:focus-visible,.cmt-item:focus-visible,.cmt-tab:focus-visible,.cmt-ui textarea:focus-visible,.cmt-ui input:focus-visible,.cmt-ui select:focus-visible,.cmt-pop:focus-visible{outline:2px solid #18181b;outline-offset:2px}
+.cmt-seggrp{display:flex}
+.cmt-seggrp .cmt-btn{border-radius:0}
+.cmt-seggrp .cmt-btn:first-child{border-radius:8px 0 0 8px}
+.cmt-seggrp .cmt-btn:last-child{border-radius:0 8px 8px 0;margin-left:-1px}
+.cmt-seg[aria-pressed=true]{background:#155dfc;border-color:#155dfc;color:#fff}
+.cmt-primary{background:#155dfc;border-color:#155dfc;color:#fff}
+.cmt-primary:hover{background:#1447e6}
+.cmt-pin{position:absolute;z-index:2147483000;width:30px;height:30px;margin:-15px 0 0 -15px;padding:0;border-radius:50%;border:2px solid #fff;background:#155dfc;color:#fff;font:700 12px system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.35)}
+.cmt-pin::after{content:"";position:absolute;inset:-4px}
+.cmt-pin.cmt-done{background:#a1a1aa}
+.cmt-pin.cmt-old{border-style:dashed}
+.cmt-pop{position:absolute;z-index:2147483200;width:300px;max-width:calc(100vw - 16px);max-height:70vh;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#fff;border:1px solid #d4d4d8;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-size:14px;color:#18181b}
+.cmt-ui textarea,.cmt-ui input[type=text],.cmt-ui select{width:100%;padding:8px;border:1px solid #a1a1aa;border-radius:6px;background:#fff;color:#18181b;font:14px system-ui,sans-serif;resize:vertical}
+.cmt-ui select{min-height:36px;width:auto}
+.cmt-meta{font-size:12px;color:#52525c}
+.cmt-text{margin:2px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmt-entry{padding-bottom:8px;border-bottom:1px solid #e4e4e7}
+.cmt-reply{margin-left:12px;padding-left:8px;border-left:3px solid #e4e4e7}
+.cmt-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.cmt-sp{flex:1}
+.cmt-row input[type=text]{flex:1;min-width:120px}
+.cmt-panel{position:fixed;top:0;right:0;bottom:0;width:340px;max-width:100%;z-index:2147483100;display:none;flex-direction:column;background:#fff;border-left:1px solid #d4d4d8;box-shadow:-8px 0 24px rgba(0,0,0,.12);color:#18181b;font-size:14px}
+.cmt-panel.cmt-open{display:flex}
+.cmt-phead{display:flex;flex-direction:column;gap:8px;padding:12px;border-bottom:1px solid #e4e4e7}
+.cmt-list{flex:1;overflow-y:auto;padding:12px 12px 130px;display:flex;flex-direction:column;gap:8px}
+.cmt-item{display:block;width:100%;min-height:36px;padding:10px;text-align:left;border:1px solid #e4e4e7;border-radius:8px;background:#fff;color:#18181b;font:14px/1.35 system-ui,sans-serif}
+.cmt-item.cmt-done{background:#f4f4f5;color:#71717b}
+.cmt-item.cmt-cur{border-color:#155dfc}
+.cmt-where{display:block;margin:2px 0;font-size:12px;color:#52525c}
+.cmt-itext{display:block;overflow-wrap:anywhere}
+.cmt-tag{display:inline-block;margin:4px 6px 0 0;font-size:12px;font-style:normal;color:#52525c}
+.cmt-empty{margin:0;color:#52525c}
+@media (max-width:600px){.cmt-panel{width:100%}.cmt-wide{display:none}}
+</style>
+<script>
+(function () {
+  'use strict';
+  // ---- Config and storage ----
+  const CFG = (() => { try { return JSON.parse(document.getElementById('cmt-config').textContent); } catch (e) { return {}; } })();
+  const PROJECT = CFG.project || 'prototype', VERSION = CFG.version || 'v1', TITLE = CFG.title || document.title || PROJECT;
+  const KEY = 'cmt:' + PROJECT + ':v2', PKEY = 'cmt:' + PROJECT + ':prefs', QKEY = 'cmt:' + PROJECT + ':q';
+  const RKEY = new URLSearchParams(location.search).get('k') || '';
+  const LIM = { text: 4000, author: 80, where: 200, path: 1000 };
+  let storageOk = true;
+  const read = (k, def) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { storageOk = false; return def; } };
+  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { storageOk = false; } };
+
+  // Sanitizers shared by load, import and server data. Same limits as the Worker.
+  const str = (v, max) => String(v == null ? '' : v).slice(0, max);
+  const num = v => (Number.isFinite(+v) ? +v : 0);
+  const date = v => (v && !isNaN(Date.parse(v)) ? new Date(v).toISOString() : new Date().toISOString());
+  const okId = v => typeof v === 'string' && /^[a-z0-9]{4,40}$/.test(v);
+  function cleanReply(r) {
+    if (!r || !okId(r.id) || !String(r.text == null ? '' : r.text).trim()) return null;
+    return { id: r.id, author: str(r.author || 'anonymous', LIM.author), text: str(r.text, LIM.text), createdAt: date(r.createdAt) };
+  }
+  function clean(c) {
+    if (!c || !okId(c.id) || !String(c.text == null ? '' : c.text).trim()) return null;
+    return { id: c.id, screen: str(c.screen || 'main', 64), version: str(c.version || 'v1', 20), path: str(c.path, LIM.path),
+      fx: num(c.fx), fy: num(c.fy), pageX: num(c.pageX), pageY: num(c.pageY), where: str(c.where, LIM.where),
+      text: str(c.text, LIM.text), author: str(c.author || 'anonymous', LIM.author), createdAt: date(c.createdAt), resolved: !!c.resolved,
+      replies: (Array.isArray(c.replies) ? c.replies : []).map(cleanReply).filter(Boolean) };
+  }
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+  // ---- State ----
+  let items = read(KEY, []);
+  items = (Array.isArray(items) ? items : []).map(clean).filter(Boolean);
+  let queue = read(QKEY, []);
+  if (!Array.isArray(queue)) queue = [];
+  let prefs = read(PKEY, {});
+  if (!prefs || typeof prefs !== 'object') prefs = {};
+  let showHint = !prefs.seen;
+  prefs.seen = true;
+  prefs.mode = prefs.mode || 'comment';
+  write(PKEY, prefs);
+  let mode = '', syncMsg = '', statusMsg = '', busy = false;       // mode: '' until detected, then 'local' or 'shared'
+  let filter = 'open', viewVer = VERSION, nums = {};
+  let openId = null, editing = null, pop = null, popPt = null;
+  const drafts = {};
+
+  // ---- Screens ----
+  const sections = [...document.querySelectorAll('[data-screen]')];
+  const screens = sections.map(s => ({ id: s.dataset.screen, title: s.dataset.title || s.dataset.screen }));
+  const screenTitle = id => (screens.find(s => s.id === id) || { title: id === 'main' ? 'Page' : id }).title;
+  const hashScreen = () => { const m = /[#&]screen=([^&]+)/.exec(location.hash); return m ? decodeURIComponent(m[1]) : ''; };
+  let screen = screens.some(s => s.id === hashScreen()) ? hashScreen() : screens.length ? screens[0].id : 'main';
+
+  // Tiny DOM helper. Names that are DOM properties are set as properties, the rest as attributes.
+  const h = (tag, a, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(a || {})) { if (k in e) e[k] = v; else e.setAttribute(k, v); }
+    e.append(...kids);
+    return e;
+  };
+  const btn = (t, fn, cls) => h('button', { type: 'button', className: 'cmt-btn ' + (cls || ''), onclick: fn }, t);
+  const fmt = s => new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const txt = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
+  const oneLine = s => s.replace(/\s*\n\s*/g, ' ');
+
+  // ---- Anchoring: CSS path plus fractional offset inside the element ----
+  function pathOf(el) {
+    const p = [];
+    for (; el && el !== document.body; el = el.parentElement) {
+      if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) { p.unshift('#' + CSS.escape(el.id)); return p.join(' > '); }
+      let i = 1;
+      for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === el.localName) i++;
+      p.unshift(el.localName + ':nth-of-type(' + i + ')');
+    }
+    return ['body'].concat(p).join(' > ');
+  }
+  function pt(c) { // document coordinates of a comment, or null when an old anchor is gone
+    let el = null;
+    try { el = document.querySelector(c.path); } catch (e) { /* bad selector: use fallback */ }
+    if (el && el.getClientRects().length) { const r = el.getBoundingClientRect(); return { x: r.left + scrollX + c.fx * r.width, y: r.top + scrollY + c.fy * r.height }; }
+    return c.version === VERSION ? { x: c.pageX, y: c.pageY } : null;
+  }
+  function whereOf(el) { // "Heading › text of the element": readable without the pin
+    let head = '';
+    for (let s = el.closest('section'); s && !head; s = s.parentElement && s.parentElement.closest('section')) {
+      const hd = s.querySelector('h1,h2,h3');
+      if (hd) head = txt(hd);
+    }
+    let t = el;
+    while (t && t !== document.body && !txt(t)) t = t.parentElement;
+    let s = t ? txt(t) : '';
+    if (s.length > 50) s = s.slice(0, 49) + '…';
+    return [head, s === head ? '' : s].filter(Boolean).join(' › ') || 'Page';
+  }
+
+  // ---- Data operations: apply locally first, then save or send ----
+  function apply(op) {
+    const c = items.find(i => i.id === (op.cid || (op.c && op.c.id)));
+    if (op.t === 'add') { if (!c) items.push(op.c); return; }
+    if (!c) return;
+    if (op.t === 'reply') { if (!c.replies.some(r => r.id === op.r.id)) c.replies.push(op.r); }
+    else if (op.t === 'edit') { const t = op.rid ? c.replies.find(r => r.id === op.rid) : c; if (t) t.text = op.text; }
+    else if (op.t === 'resolve') c.resolved = op.resolved;
+    else if (op.t === 'del') { if (op.rid) c.replies = c.replies.filter(r => r.id !== op.rid); else items = items.filter(i => i !== c); }
+  }
+  function run(op) {
+    apply(op);
+    save();
+    if (mode === 'shared') { queue.push(op); write(QKEY, queue); updateStatus('Syncing…'); syncSoon(); }
+    render();
+  }
+  function save() { write(KEY, items); updateStatus(); }
+  function request(op) { // [method, query string, body] for one queued operation
+    const base = { project: PROJECT };
+    if (op.t === 'add') return ['POST', '', Object.assign(base, op.c, { type: 'comment' })];
+    if (op.t === 'reply') return ['POST', '', Object.assign(base, op.r, { type: 'reply', commentId: op.cid })];
+    if (op.t === 'edit') return ['PATCH', '', Object.assign(base, { id: op.cid, replyId: op.rid, text: op.text, author: op.author })];
+    if (op.t === 'resolve') return ['PATCH', '', Object.assign(base, { id: op.cid, resolved: op.resolved, author: op.author })];
+    const q = new URLSearchParams({ id: op.cid, author: op.author || '' });
+    if (op.rid) q.set('replyId', op.rid);
+    return ['DELETE', '&' + q, null];
+  }
+  async function call(method, extra, body) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const res = await fetch('./api/comments?project=' + encodeURIComponent(PROJECT) + (extra || ''), {
+        method, cache: 'no-store', signal: ctl.signal,
+        headers: Object.assign({ 'x-review-key': RKEY }, body ? { 'content-type': 'application/json' } : {}),
+        body: body ? JSON.stringify(body) : undefined });
+      let j = null;
+      try { j = await res.json(); } catch (e) { /* not JSON */ }
+      if (!res.ok) throw Object.assign(new Error((j && j.error) || 'HTTP ' + res.status), { status: res.status });
+      return j;
+    } finally { clearTimeout(timer); }
+  }
+  async function flush() {
+    while (queue.length) {
+      try { await call(...request(queue[0])); }
+      catch (e) {
+        const perm = e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status);
+        if (!perm) throw e;
+        if (e.status !== 409) syncMsg = 'Rejected: ' + e.message; // 409 means the server already has it
+      }
+      queue.shift();
+      write(QKEY, queue);
+    }
+  }
+  async function sync() {
+    if (mode !== 'shared' || busy) return;
+    busy = true;
+    syncMsg = '';
+    updateStatus('Syncing…');
+    try {
+      await flush();
+      if (!queue.length) {
+        const j = await call('GET');
+        if (!queue.length && Array.isArray(j.comments)) {
+          const before = JSON.stringify(items);
+          items = j.comments.map(clean).filter(Boolean);
+          if (JSON.stringify(items) !== before) { save(); render(); }
+        }
+      }
+      updateStatus(queue.length ? 'Syncing…' : syncMsg || 'Synced');
+    } catch (e) {
+      updateStatus(e.status === 401 ? 'Review key rejected' : 'Offline — saved locally');
+    } finally { busy = false; }
+    if (queue.length) setTimeout(sync, 1500);
+  }
+  const syncSoon = () => setTimeout(sync, 50);
+  async function detect() { // shared mode needs ./api/comments to answer 200 with {comments:[]}
+    try {
+      const j = await call('GET');
+      if (j && Array.isArray(j.comments)) mode = 'shared';
+    } catch (e) { if (e.status === 401) syncMsg = 'Review key missing or wrong. Comments stay on this device.'; }
+    mode = mode || 'local';
+    root.dataset.mode = mode;
+    if (mode === 'shared') { await sync(); setInterval(sync, 20000); addEventListener('focus', sync); }
+    updateStatus();
+    updateNote();
+  }
+
+  // ---- UI shell ----
+  const root = h('div', { id: 'cmt-root', className: 'cmt-ui' });
+  const pinsBox = h('div'), hl = h('div', { className: 'cmt-hl' });
+  const list = h('div', { className: 'cmt-list' });
+  const note = h('div', { className: 'cmt-note', role: 'status' });
+  const statusEl = h('span', { className: 'cmt-status', role: 'status' });
+  const bBrowse = btn('Browse', () => setMode('browse'), 'cmt-seg');
+  const bComment = btn('Comment', () => setMode('comment'), 'cmt-seg');
+  const bCount = btn('Comments (0)', () => togglePanel(), '');
+  bCount.setAttribute('aria-controls', 'cmt-panel');
+  const bar = h('div', { className: 'cmt-bar', role: 'toolbar', 'aria-label': 'Review comments' }, note,
+    h('div', { className: 'cmt-seggrp', role: 'group', 'aria-label': 'Mode' }, bBrowse, bComment), bCount,
+    btn('Copy as Markdown', e => copyMarkdown(e.currentTarget), 'cmt-primary cmt-wide'), statusEl);
+  const filterBtns = ['open', 'resolved', 'all'].map(f => btn(f, () => { filter = f; render(); }, 'cmt-seg'));
+  const verSel = h('select', { 'aria-label': 'Version', onchange: () => { viewVer = verSel.value; render(); } });
+  const nameIn = h('input', { type: 'text', maxLength: LIM.author, placeholder: 'Your name', 'aria-label': 'Your name', value: prefs.name || '',
+    onchange: () => { prefs.name = nameIn.value.trim(); write(PKEY, prefs); render(); } });
+  const fileIn = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: () => importFile(fileIn) });
+  const panel = h('aside', { id: 'cmt-panel', className: 'cmt-panel', 'aria-label': 'Comments' },
+    h('div', { className: 'cmt-phead' },
+      h('div', { className: 'cmt-row' }, h('strong', { className: 'cmt-sp' }, 'Comments'), btn('Close', () => togglePanel(false))),
+      CFG.reviewNote ? h('div', { className: 'cmt-meta' }, CFG.reviewNote) : '',
+      h('div', { className: 'cmt-row' }, verSel, nameIn),
+      h('div', { className: 'cmt-seggrp', role: 'group', 'aria-label': 'Filter' }, ...filterBtns),
+      h('div', { className: 'cmt-row' }, btn('Copy as Markdown', e => copyMarkdown(e.currentTarget), 'cmt-sm'),
+        btn('Download JSON', downloadJSON, 'cmt-sm'), btn('Import JSON', () => fileIn.click(), 'cmt-sm'), fileIn)), list);
+  const tabs = h('cmt-tabs', { className: 'cmt-ui', role: 'tablist', 'aria-label': 'Screens' },
+    ...screens.map(s => h('button', { type: 'button', className: 'cmt-tab', role: 'tab', 'data-id': s.id, onclick: () => showScreen(s.id, true) }, s.title)));
+
+  function setMode(m) { prefs.mode = m; write(PKEY, prefs); closePop(); hl.style.display = 'none'; syncMode(); }
+  function syncMode() {
+    const on = prefs.mode === 'comment';
+    document.documentElement.classList.toggle('cmt-on', on);
+    bComment.setAttribute('aria-pressed', on);
+    bBrowse.setAttribute('aria-pressed', !on);
+    updateNote();
+  }
+  function togglePanel(force) { bCount.setAttribute('aria-expanded', panel.classList.toggle('cmt-open', force)); }
+  function updateNote() {
+    note.textContent = !storageOk && mode !== 'shared' ? 'Not saved: browser storage is blocked. Comments stay in this tab only. Use Copy as Markdown before you leave.'
+      : showHint && prefs.mode === 'comment' ? 'Comment mode is on. Click anything to comment. Press C for Browse mode.' + (CFG.reviewNote ? ' ' + CFG.reviewNote : '')
+      : mode === 'local' && syncMsg ? syncMsg : '';
+  }
+  function updateStatus(s) {
+    if (s) statusMsg = s;
+    statusEl.textContent = mode === 'shared' ? (!storageOk && /Offline/.test(statusMsg) ? 'Offline — not saved' : statusMsg || 'Synced')
+      : mode === 'local' ? (storageOk ? 'Saved on this device' : 'Not saved') : '';
+    updateNote();
+  }
+  function showScreen(id, user) {
+    if (!screens.some(s => s.id === id)) return;
+    screen = id;
+    sections.forEach(s => { s.hidden = s.dataset.screen !== id; });
+    tabs.querySelectorAll('.cmt-tab').forEach(t => t.setAttribute('aria-selected', t.dataset.id === id));
+    try { history.replaceState(null, '', location.pathname + location.search + '#screen=' + encodeURIComponent(id)); } catch (e) { /* ignore */ }
+    if (user) { closePop(); scrollTo(0, 0); }
+    render();
+  }
+
+  // ---- Popover: composer for a new comment, or a thread ----
+  function closePop() { if (pop) pop.remove(); pop = popPt = openId = editing = null; }
+  function placePop() {
+    if (!pop) return;
+    const p = popPt() || { x: scrollX + innerWidth / 2 - 126, y: scrollY + innerHeight / 3 };
+    const w = pop.offsetWidth, ht = pop.offsetHeight, vw = document.documentElement.clientWidth;
+    const left = Math.min(Math.max(p.x - 14, scrollX + 8), scrollX + vw - w - 8);
+    let top = p.y + 18;
+    if (top + ht > scrollY + innerHeight - bar.offsetHeight - 20) top = p.y - 18 - ht;
+    pop.style.left = left + 'px';
+    pop.style.top = Math.max(top, scrollY + 8) + 'px';
+  }
+  function setPop(label, kids, getPt) {
+    if (pop) pop.remove();
+    popPt = getPt;
+    pop = h('div', { className: 'cmt-pop', role: 'dialog', 'aria-label': label, tabIndex: -1 }, ...kids);
+    root.append(pop);
+    placePop();
+    return pop;
+  }
+  function composer(draft) {
+    const ta = h('textarea', { rows: 3, placeholder: 'Write a comment', 'aria-label': 'Comment', maxLength: LIM.text });
+    const nm = prefs.name ? null : h('input', { type: 'text', placeholder: 'Your name', maxLength: LIM.author, 'aria-label': 'Your name' });
+    const save = () => {
+      const text = ta.value.trim();
+      if (nm && !nm.value.trim()) return nm.focus();
+      if (!text) return ta.focus();
+      if (nm) { prefs.name = nm.value.trim(); nameIn.value = prefs.name; write(PKEY, prefs); }
+      const c = clean(Object.assign({ id: newId(), text, author: prefs.name, screen, version: VERSION, replies: [] }, draft));
+      closePop();
+      run({ t: 'add', c });
+      openId = c.id;
+      renderPop();
+    };
+    const p = setPop('New comment', [nm, ta, h('div', { className: 'cmt-row' }, btn('Save', save, 'cmt-primary'), btn('Cancel', closePop))].filter(Boolean), () => pt(draft));
+    p.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } };
+    (nm || ta).focus({ preventScroll: true });
+  }
+  function entry(c, r, ro) { // one comment or reply, with Edit and Delete for the author
+    const it = r || c, id = it.id, own = !ro && !!prefs.name && it.author === prefs.name;
+    if (editing === id) {
+      const ta = h('textarea', { rows: 3, value: it.text, 'aria-label': 'Edit text', maxLength: LIM.text });
+      const saveEdit = () => { const t = ta.value.trim(); if (!t) return ta.focus(); editing = null; run({ t: 'edit', cid: c.id, rid: r && r.id, text: t, author: it.author }); };
+      return h('div', { className: 'cmt-entry' }, ta, h('div', { className: 'cmt-row' }, btn('Save', saveEdit, 'cmt-primary'), btn('Cancel', () => { editing = null; renderPop(); })));
+    }
+    return h('div', { className: 'cmt-entry' + (r ? ' cmt-reply' : '') },
+      h('div', { className: 'cmt-meta' }, h('b', {}, it.author), ' · ' + fmt(it.createdAt)),
+      h('p', { className: 'cmt-text' }, it.text),
+      own ? h('div', { className: 'cmt-row' }, btn('Edit', () => { editing = id; renderPop(); }, 'cmt-sm'),
+        btn('Delete', () => run({ t: 'del', cid: c.id, rid: r && r.id, author: it.author }), 'cmt-sm')) : '');
+  }
+  function renderPop() { // thread view of items[openId]
+    const c = items.find(i => i.id === openId);
+    if (!c) return closePop();
+    const had = pop && pop.contains(document.activeElement); // keep keyboard focus across a rebuild
+    const ro = c.version !== VERSION;
+    const ta = h('textarea', { rows: 2, placeholder: 'Reply', 'aria-label': 'Reply', maxLength: LIM.text, value: drafts[c.id] || '', oninput: () => { drafts[c.id] = ta.value; } });
+    const nm = prefs.name ? null : h('input', { type: 'text', placeholder: 'Your name', maxLength: LIM.author, 'aria-label': 'Your name' });
+    const reply = () => {
+      const text = ta.value.trim();
+      if (nm && !nm.value.trim()) return nm.focus();
+      if (!text) return ta.focus();
+      if (nm) { prefs.name = nm.value.trim(); nameIn.value = prefs.name; write(PKEY, prefs); }
+      delete drafts[c.id];
+      run({ t: 'reply', cid: c.id, r: cleanReply({ id: newId(), author: prefs.name, text }) });
+    };
+    ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); reply(); } };
+    const head = h('div', { className: 'cmt-row' }, h('b', {}, 'Comment ' + nums[c.id]), h('span', { className: 'cmt-meta cmt-sp' }, (ro ? 'from ' + c.version + ' · ' : '') + (c.resolved ? 'Resolved' : 'Open')),
+      ro ? '' : btn(c.resolved ? 'Reopen' : 'Resolve', () => run({ t: 'resolve', cid: c.id, resolved: !c.resolved, author: prefs.name }), 'cmt-sm'),
+      btn('Close', closePop, 'cmt-sm'));
+    const kids = [head, entry(c, null, ro), ...c.replies.map(r => entry(c, r, ro))];
+    if (!ro) kids.push(...[nm, ta].filter(Boolean), h('div', { className: 'cmt-row' }, btn('Reply', reply, 'cmt-primary')));
+    const old = pop && pop.dataset.thread === c.id ? pop.scrollTop : 0;
+    setPop('Comment ' + nums[c.id], kids, () => pt(c)).dataset.thread = c.id;
+    pop.scrollTop = old;
+    if (had) pop.focus({ preventScroll: true });
+  }
+
+  // ---- Render ----
+  function numbering() { // pin numbers count per screen and version, in creation order
+    const seen = {}, out = {};
+    [...items].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1)).forEach(c => {
+      const k = c.screen + '|' + c.version;
+      out[c.id] = seen[k] = (seen[k] || 0) + 1;
+    });
+    return out;
+  }
+  const inView = c => viewVer === 'all' || c.version === viewVer;
+  const screenRank = id => { const i = screens.findIndex(s => s.id === id); return i < 0 ? 999 : i; };
+  function ordered() { // comments shown in the panel, also used by [ and ]
+    return items.filter(c => inView(c) && (filter === 'all' || (filter === 'resolved') === c.resolved))
+      .sort((a, b) => screenRank(a.screen) - screenRank(b.screen) || (a.version < b.version ? -1 : a.version > b.version ? 1 : 0) || nums[a.id] - nums[b.id]);
+  }
+  function placePins() {
+    for (const p of pinsBox.children) { const q = pt(p._c); if (q) { p.style.left = q.x + 'px'; p.style.top = q.y + 'px'; } }
+  }
+  function render() {
+    nums = numbering();
+    const pinVer = viewVer === 'all' ? VERSION : viewVer;
+    pinsBox.replaceChildren(...items.filter(c => c.screen === screen && c.version === pinVer && pt(c)).map(c => {
+      const p = h('button', { type: 'button', className: 'cmt-pin' + (c.resolved ? ' cmt-done' : '') + (c.version !== VERSION ? ' cmt-old' : ''),
+        'aria-label': 'Comment ' + nums[c.id] + ', ' + (c.resolved ? 'resolved' : 'open'), onclick: () => jump(c) }, String(nums[c.id]));
+      p._c = c;
+      return p;
+    }));
+    placePins();
+    const vers = [...new Set(items.map(c => c.version).concat(VERSION))];
+    verSel.replaceChildren(...vers.map(v => h('option', { value: v, selected: v === viewVer }, v + (v === VERSION ? ' (current)' : ''))), h('option', { value: 'all', selected: viewVer === 'all' }, 'All versions'));
+    const base = items.filter(inView);
+    filterBtns.forEach((b, i) => {
+      const f = ['open', 'resolved', 'all'][i], n = f === 'all' ? base.length : base.filter(c => (f === 'resolved') === c.resolved).length;
+      b.textContent = f[0].toUpperCase() + f.slice(1) + ' (' + n + ')';
+      b.setAttribute('aria-pressed', filter === f);
+    });
+    const rows = ordered();
+    list.replaceChildren(...rows.map(c => h('button', { type: 'button', className: 'cmt-item' + (c.resolved ? ' cmt-done' : '') + (c.id === openId ? ' cmt-cur' : ''), onclick: () => jump(c) },
+      h('b', {}, '#' + nums[c.id]), h('span', { className: 'cmt-where' }, (screens.length > 1 && !c.where.startsWith(screenTitle(c.screen)) ? screenTitle(c.screen) + ' › ' : '') + c.where),
+      h('span', { className: 'cmt-itext' }, c.text),
+      c.version !== VERSION ? h('em', { className: 'cmt-tag' }, 'from ' + c.version) : '',
+      c.resolved ? h('em', { className: 'cmt-tag' }, 'Resolved') : '',
+      c.replies.length ? h('em', { className: 'cmt-tag' }, c.replies.length + (c.replies.length === 1 ? ' reply' : ' replies')) : '')));
+    if (!rows.length) list.append(h('p', { className: 'cmt-empty' }, 'No ' + (filter === 'all' ? '' : filter + ' ') + 'comments here.'));
+    bCount.textContent = 'Comments (' + items.filter(c => c.version === VERSION).length + ')';
+    if (openId) renderPop();
+    updateStatus();
+  }
+  function jump(c) {
+    if (c.screen !== screen) showScreen(c.screen);
+    if (innerWidth <= 600) togglePanel(false);
+    const p = pt(c);
+    if (p) scrollTo(0, Math.max(0, p.y - innerHeight / 2));
+    openId = c.id;
+    editing = null;
+    render();
+    if (pop) pop.focus({ preventScroll: true });
+  }
+  function step(dir) {
+    const rows = ordered();
+    if (!rows.length) return;
+    const i = rows.findIndex(c => c.id === openId);
+    jump(rows[(i < 0 ? (dir > 0 ? 0 : rows.length - 1) : i + dir + rows.length) % rows.length]);
+  }
+
+  // ---- Export and import ----
+  function exportMarkdown() {
+    nums = numbering();
+    const ids = [...new Set(screens.map(s => s.id).concat(items.map(c => c.screen)))];
+    const out = ['# ' + TITLE + ': review comments', ''];
+    for (const id of ids) {
+      const rows = items.filter(c => c.screen === id).sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1));
+      if (!rows.length) continue;
+      out.push('## ' + screenTitle(id));
+      for (const c of rows) {
+        out.push('- [' + (c.resolved ? 'x' : ' ') + '] **#' + nums[c.id] + '** ' + (c.version !== VERSION ? '(from ' + c.version + ') ' : '') + '[' + c.where + '] ' + c.author + ': ' + oneLine(c.text));
+        c.replies.forEach(r => out.push('  - ' + r.author + ': ' + oneLine(r.text)));
+      }
+      out.push('');
+    }
+    return out.join('\n').trim() + '\n';
+  }
+  const exportJSON = () => ({ project: PROJECT, title: TITLE, version: VERSION, exportedAt: new Date().toISOString(), comments: JSON.parse(JSON.stringify(items)) });
+  function importJSON(obj) { // merge by id: add new comments, add missing replies to known ones
+    const inc = Array.isArray(obj) ? obj : obj && obj.comments;
+    if (!Array.isArray(inc)) return 0;
+    let n = 0;
+    for (const c of inc.map(clean).filter(Boolean)) {
+      const have = items.find(i => i.id === c.id);
+      if (!have) { run({ t: 'add', c }); n++; continue; }
+      for (const r of c.replies) if (!have.replies.some(x => x.id === r.id)) { run({ t: 'reply', cid: have.id, r }); n++; }
+    }
+    return n;
+  }
+  function importFile(input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    f.text().then(t => { const n = importJSON(JSON.parse(t)); note.textContent = 'Imported ' + n + ' new item' + (n === 1 ? '' : 's') + '.'; })
+      .catch(() => { note.textContent = 'Import failed: the file is not valid comment JSON.'; })
+      .then(() => { input.value = ''; });
+  }
+  function copyMarkdown(b) {
+    const t = exportMarkdown(), label = b.textContent;
+    let ok = true;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(() => {
+      const ta = h('textarea', { value: t });
+      ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+    }).then(() => { b.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(() => { b.textContent = label; }, 2000); });
+  }
+  function downloadJSON() {
+    const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(exportJSON(), null, 2)], { type: 'application/json' })), download: PROJECT + '-comments.json' });
+    root.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  // ---- Page events (capture phase, so the prototype never sees clicks in Comment mode) ----
+  document.addEventListener('mouseover', e => {
+    const t = e.target;
+    if (prefs.mode !== 'comment' || !(t instanceof Element) || t.closest('.cmt-ui')) { hl.style.display = 'none'; return; }
+    const r = (t === document.documentElement ? document.body : t).getBoundingClientRect();
+    Object.assign(hl.style, { display: 'block', left: r.left + scrollX + 'px', top: r.top + scrollY + 'px', width: r.width + 'px', height: r.height + 'px' });
+  }, true);
+  document.addEventListener('click', e => {
+    const t = e.target;
+    if (!(t instanceof Element) || t.closest('.cmt-ui')) return;
+    if (prefs.mode !== 'comment') { closePop(); return; }
+    e.preventDefault(); e.stopPropagation();
+    if (!mode) return; // storage mode not detected yet
+    showHint = false; updateNote();
+    const el = t === document.documentElement ? document.body : t, r = el.getBoundingClientRect();
+    const cx = e.detail ? e.clientX : r.left + r.width / 2, cy = e.detail ? e.clientY : r.top + r.height / 2; // keyboard clicks have no position
+    const frac = (v, size) => (size ? Math.min(1, Math.max(0, v / size)) : 0);
+    composer({ path: pathOf(el), fx: frac(cx - r.left, r.width), fy: frac(cy - r.top, r.height), pageX: cx + scrollX, pageY: cy + scrollY, where: whereOf(el) });
+  }, true);
+  document.addEventListener('submit', e => { if (prefs.mode === 'comment' && !e.target.closest('.cmt-ui')) e.preventDefault(); }, true);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { if (pop) closePop(); else togglePanel(false); return; }
+    if (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'c' || e.key === 'C') setMode(prefs.mode === 'comment' ? 'browse' : 'comment');
+    else if (e.key === '[' || e.key === ']') step(e.key === ']' ? 1 : -1);
+  });
+  const relayout = () => { placePins(); placePop(); };
+  addEventListener('resize', relayout);
+  addEventListener('load', relayout);
+  addEventListener('hashchange', () => showScreen(hashScreen()));
+  if (window.ResizeObserver) new ResizeObserver(relayout).observe(document.body);
+
+  // ---- Start ----
+  root.append(hl, pinsBox, panel, bar);
+  document.documentElement.append(root);
+  if (screens.length > 1) document.body.prepend(tabs);
+  if (screens.length) showScreen(screen); else render();
+  syncMode();
+  window.cmt = { exportMarkdown, exportJSON, importJSON, mode: () => mode || 'local' };
+  detect();
+})();
+</script>
+<!-- cmt:end -->
+</body>
+</html>

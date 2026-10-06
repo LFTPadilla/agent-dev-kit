@@ -116,6 +116,10 @@ skills:
     path: "plugins/dev-skills/skills/playwright-stability"
     scope: "quality"
     requires: [playwright]
+  prototype-review:
+    path: "plugins/dev-skills/skills/prototype-review"
+    scope: "visualization"
+    requires: [node, python3, uv, playwright (tests only)]
   security-checklist:
     path: "plugins/dev-skills/skills/security-checklist"
     scope: "security"
