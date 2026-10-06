@@ -2,6 +2,7 @@
 # Deploy a prototype and its comment API to Cloudflare Workers.
 # Usage: deploy.sh <prototype-dir> <worker-name> [--temporary]
 # Env:   REVIEW_KEY  optional review key (8 to 128 chars of A-Z a-z 0-9 _ -). Generated when empty.
+#        CLOUDFLARE_ACCOUNT_ID  required when the Wrangler login has more than one account. The script stops with exit code 3 and lists them.
 #        BUILD_DIR   optional build directory. Default: a new directory under $TMPDIR. It must be outside any git repo.
 # The share link goes to stdout. Everything else goes to stderr. The key is never written into the repo.
 set -euo pipefail
@@ -29,10 +30,11 @@ today="$(date -u +%F)"
 redact() { sed -E 's#https://dash\.cloudflare\.com/claim[^[:space:]]*#<claim-url-hidden>#g'; }
 site_url() { grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' "$build/deploy.log" | head -1 || true; }
 
-if ! wr whoami 2>&1 | grep -qi "not authenticated"; then
-  logged_in=1
-else
+who="$(wr whoami 2>&1 </dev/null || true)"
+if grep -qi "not authenticated" <<<"$who"; then
   logged_in=0
+else
+  logged_in=1
 fi
 
 if [[ "$logged_in" == 0 ]]; then
@@ -55,6 +57,18 @@ MSG
   url="$(site_url)"
   if [[ -n "$url" ]]; then echo "$url/"; else echo "Could not read the site URL. Read $build/deploy.log." >&2; fi
   exit 0
+fi
+
+# More than one account on this login: Wrangler would ask or pick one. Make the human choose.
+if [[ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]] && [[ "$(grep -Eo '[0-9a-f]{32}' <<<"$who" | sort -u | grep -c . || true)" -gt 1 ]]; then
+  {
+    echo "This Wrangler login has more than one Cloudflare account:"
+    grep -E '[0-9a-f]{32}' <<<"$who" | sed 's/^/  /'
+    echo "Ask the human which account to use. Then set CLOUDFLARE_ACCOUNT_ID to its ID and run this script again:"
+    echo "  CLOUDFLARE_ACCOUNT_ID=<id> $here/deploy.sh $dir $name"
+  } >&2
+  [[ -z "${BUILD_DIR:-}" ]] && rm -rf "$build"
+  exit 3
 fi
 
 # Shared mode: KV namespace, secret, deploy.

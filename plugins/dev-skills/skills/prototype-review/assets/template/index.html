@@ -58,7 +58,7 @@ input,select{width:100%;max-width:360px;padding:8px;border:1px solid #cbd5e1;bor
 </main>
 <!-- proto:end -->
 
-<!-- cmt:begin (review layer v2. Do not edit by hand. Upgrade with scripts/inject.py) -->
+<!-- cmt:begin (review layer v3. Do not edit by hand. Upgrade with scripts/inject.py) -->
 <style>
 .cmt-ui,.cmt-ui *{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 html.cmt-on *{cursor:crosshair!important}
@@ -71,6 +71,8 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 .cmt-bar{position:fixed;left:8px;right:8px;bottom:12px;margin:0 auto;width:fit-content;z-index:2147483300;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center;max-width:calc(100vw - 16px);padding:8px;background:#fff;border:1px solid #d4d4d8;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.18);font-size:14px;color:#18181b}
 .cmt-note{flex-basis:100%;text-align:center;font-size:12px;color:#52525c}
 .cmt-note:empty{display:none}
+.cmt-banner{flex-basis:100%;display:none;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #f59e0b;border-radius:8px;background:#fffbeb;color:#18181b;font-size:13px}
+.cmt-banner.cmt-show{display:flex}
 .cmt-status{font-size:12px;color:#52525c}
 .cmt-btn{min-height:36px;padding:0 12px;border:1px solid #d4d4d8;border-radius:8px;background:#fff;color:#18181b;font:500 14px system-ui,sans-serif}
 .cmt-btn:hover{background:#f4f4f5}
@@ -116,6 +118,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   // ---- Config and storage ----
   const CFG = (() => { try { return JSON.parse(document.getElementById('cmt-config').textContent); } catch (e) { return {}; } })();
   const PROJECT = CFG.project || 'prototype', VERSION = CFG.version || 'v1', TITLE = CFG.title || document.title || PROJECT;
+  const FRAME = !!CFG.frame, API = CFG.apiBase || './api/comments';   // frame mode: the app under review runs in an iframe of the same origin
   const KEY = 'cmt:' + PROJECT + ':v2', PKEY = 'cmt:' + PROJECT + ':prefs', QKEY = 'cmt:' + PROJECT + ':q';
   const RKEY = new URLSearchParams(location.search).get('k') || '';
   const LIM = { text: 4000, author: 80, where: 200, path: 1000 };
@@ -134,16 +137,26 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   }
   function clean(c) {
     if (!c || !okId(c.id) || !String(c.text == null ? '' : c.text).trim()) return null;
-    return { id: c.id, screen: str(c.screen || 'main', 64), version: str(c.version || 'v1', 20), path: str(c.path, LIM.path),
+    return { id: c.id, n: Number.isInteger(c.n) && c.n > 0 ? c.n : 0, screen: str(c.screen || 'main', 64), version: str(c.version || 'v1', 20), path: str(c.path, LIM.path),
       fx: num(c.fx), fy: num(c.fy), pageX: num(c.pageX), pageY: num(c.pageY), where: str(c.where, LIM.where),
       text: str(c.text, LIM.text), author: str(c.author || 'anonymous', LIM.author), createdAt: date(c.createdAt), resolved: !!c.resolved,
       replies: (Array.isArray(c.replies) ? c.replies : []).map(cleanReply).filter(Boolean) };
   }
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  // Pin numbers are stable: n is set once at creation and never changes, so a delete does not renumber later pins.
+  const byAge = (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+  const grp = c => c.screen + '|' + c.version;
+  const nextN = (list, c) => list.reduce((m, x) => (grp(x) === grp(c) && x.n > m ? x.n : m), 0) + 1;
+  function backfill(list) { // old comments without n get the next free number, in creation order
+    let changed = false;
+    [...list].sort(byAge).forEach(c => { if (!c.n) { c.n = nextN(list, c); changed = true; } });
+    return changed;
+  }
 
   // ---- State ----
   let items = read(KEY, []);
   items = (Array.isArray(items) ? items : []).map(clean).filter(Boolean);
+  if (backfill(items)) write(KEY, items);
   let queue = read(QKEY, []);
   if (!Array.isArray(queue)) queue = [];
   let prefs = read(PKEY, {});
@@ -158,9 +171,14 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   const drafts = {};
 
   // ---- Screens ----
-  const sections = [...document.querySelectorAll('[data-screen]')];
-  const screens = sections.map(s => ({ id: s.dataset.screen, title: s.dataset.title || s.dataset.screen }));
-  const screenTitle = id => (screens.find(s => s.id === id) || { title: id === 'main' ? 'Page' : id }).title;
+  // Frame mode: tabs come from cmt-config frame.screens and switch the iframe src. The screen id is then "path:" + iframe pathname.
+  const sections = FRAME ? [] : [...document.querySelectorAll('[data-screen]')];
+  const screens = FRAME ? (Array.isArray(CFG.frame.screens) ? CFG.frame.screens : []).filter(s => s && s.id && s.src).map(s => ({ id: String(s.id), title: String(s.title || s.id), src: String(s.src) }))
+    : sections.map(s => ({ id: s.dataset.screen, title: s.dataset.title || s.dataset.screen }));
+  const pathId = p => ('path:' + p).slice(0, 64);
+  const srcPath = s => { try { return new URL(s, location.href).pathname; } catch (e) { return s; } };
+  const screenOf = id => screens.find(s => s.id === id || (FRAME && pathId(srcPath(s.src)) === id));
+  const screenTitle = id => (screenOf(id) || { title: id === 'main' ? 'Page' : FRAME && id.startsWith('path:') ? id.slice(5) : id }).title;
   const hashScreen = () => { const m = /[#&]screen=([^&]+)/.exec(location.hash); return m ? decodeURIComponent(m[1]) : ''; };
   let screen = screens.some(s => s.id === hashScreen()) ? hashScreen() : screens.length ? screens[0].id : 'main';
 
@@ -175,32 +193,47 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   const fmt = s => new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
   const txt = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
   const oneLine = s => s.replace(/\s*\n\s*/g, ' ');
+  const isEl = n => !!n && n.nodeType === 1;   // instanceof Element fails for nodes of the iframe
+  const frameEl = FRAME ? document.getElementById('cmt-frame') || document.querySelector('iframe') : null;
+  const frameDoc = () => { try { return frameEl.contentDocument || null; } catch (e) { return null; } };
+  const hostDoc = () => (FRAME ? frameDoc() : document);   // the document that holds the anchors
+  const offset = () => (FRAME ? frameEl.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0 });
 
   // ---- Anchoring: CSS path plus fractional offset inside the element ----
   function pathOf(el) {
-    const p = [];
-    for (; el && el !== document.body; el = el.parentElement) {
-      if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) { p.unshift('#' + CSS.escape(el.id)); return p.join(' > '); }
+    const d = el.ownerDocument, p = [];
+    for (; el && el !== d.body; el = el.parentElement) {
+      if (el.id && d.querySelectorAll('#' + CSS.escape(el.id)).length === 1) { p.unshift('#' + CSS.escape(el.id)); return p.join(' > '); }
       let i = 1;
       for (let s = el.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === el.localName) i++;
       p.unshift(el.localName + ':nth-of-type(' + i + ')');
     }
     return ['body'].concat(p).join(' > ');
   }
-  function pt(c) { // document coordinates of a comment, or null when an old anchor is gone
-    let el = null;
-    try { el = document.querySelector(c.path); } catch (e) { /* bad selector: use fallback */ }
-    if (el && el.getClientRects().length) { const r = el.getBoundingClientRect(); return { x: r.left + scrollX + c.fx * r.width, y: r.top + scrollY + c.fy * r.height }; }
+  function anchorEl(c) {
+    const d = hostDoc();
+    try { return d && c.path ? d.querySelector(c.path) : null; } catch (e) { return null; /* bad selector: use fallback */ }
+  }
+  function pt(c) { // document coordinates of a comment (of the wrapper page in frame mode), or null when an old anchor is gone
+    const el = anchorEl(c);
+    if (el && el.getClientRects().length) {
+      const r = el.getBoundingClientRect(), o = offset();
+      const x = o.left + scrollX + r.left + c.fx * r.width, y = o.top + scrollY + r.top + c.fy * r.height;
+      return { x, y, out: FRAME && (x < o.left + scrollX || x > o.right + scrollX || y < o.top + scrollY || y > o.bottom + scrollY) };
+    }
+    if (FRAME && c.path) return null;   // element anchors only make sense inside the live app. Page comments have no path.
     return c.version === VERSION ? { x: c.pageX, y: c.pageY } : null;
   }
   function whereOf(el) { // "Heading › text of the element": readable without the pin
+    const d = el.ownerDocument;
     let head = '';
     for (let s = el.closest('section'); s && !head; s = s.parentElement && s.parentElement.closest('section')) {
       const hd = s.querySelector('h1,h2,h3');
       if (hd) head = txt(hd);
     }
+    if (FRAME && !head) { const h1 = d.querySelector('h1'); if (h1) head = txt(h1); }
     let t = el;
-    while (t && t !== document.body && !txt(t)) t = t.parentElement;
+    while (t && t !== d.body && !txt(t)) t = t.parentElement;
     let s = t ? txt(t) : '';
     if (s.length > 50) s = s.slice(0, 49) + '…';
     return [head, s === head ? '' : s].filter(Boolean).join(' › ') || 'Page';
@@ -209,7 +242,10 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   // ---- Data operations: apply locally first, then save or send ----
   function apply(op) {
     const c = items.find(i => i.id === (op.cid || (op.c && op.c.id)));
-    if (op.t === 'add') { if (!c) items.push(op.c); return; }
+    if (op.t === 'add') {
+      if (!c) { if (!op.c.n || items.some(i => grp(i) === grp(op.c) && i.n === op.c.n)) op.c.n = nextN(items, op.c); items.push(op.c); }
+      return;
+    }
     if (!c) return;
     if (op.t === 'reply') { if (!c.replies.some(r => r.id === op.r.id)) c.replies.push(op.r); }
     else if (op.t === 'edit') { const t = op.rid ? c.replies.find(r => r.id === op.rid) : c; if (t) t.text = op.text; }
@@ -236,7 +272,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   async function call(method, extra, body) {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
     try {
-      const res = await fetch('./api/comments?project=' + encodeURIComponent(PROJECT) + (extra || ''), {
+      const res = await fetch(API + '?project=' + encodeURIComponent(PROJECT) + (extra || ''), {
         method, cache: 'no-store', signal: ctl.signal,
         headers: Object.assign({ 'x-review-key': RKEY }, body ? { 'content-type': 'application/json' } : {}),
         body: body ? JSON.stringify(body) : undefined });
@@ -270,6 +306,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
         if (!queue.length && Array.isArray(j.comments)) {
           const before = JSON.stringify(items);
           items = j.comments.map(clean).filter(Boolean);
+          backfill(items);
           if (JSON.stringify(items) !== before) { save(); render(); }
         }
       }
@@ -280,13 +317,15 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     if (queue.length) setTimeout(sync, 1500);
   }
   const syncSoon = () => setTimeout(sync, 50);
-  async function detect() { // shared mode needs ./api/comments to answer 200 with {comments:[]}
+  async function detect() { // shared mode needs the comments API to answer 200 with {comments:[]}
+    let denied = false;
     try {
       const j = await call('GET');
       if (j && Array.isArray(j.comments)) mode = 'shared';
-    } catch (e) { if (e.status === 401) syncMsg = 'Review key missing or wrong. Comments stay on this device.'; }
+    } catch (e) { denied = e.status === 401; }
     mode = mode || 'local';
     root.dataset.mode = mode;
+    if (mode === 'local' && denied) notice('key', (RKEY ? 'The review key in this link is wrong.' : 'This link has no review key (?k=).') + ' Comments are saved only on this device, and other reviewers cannot see them. Ask for the full link. To move comments, use Download JSON here, then Import JSON on the full link.');
     if (mode === 'shared') { await sync(); setInterval(sync, 20000); addEventListener('focus', sync); }
     updateStatus();
     updateNote();
@@ -297,13 +336,22 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   const pinsBox = h('div'), hl = h('div', { className: 'cmt-hl' });
   const list = h('div', { className: 'cmt-list' });
   const note = h('div', { className: 'cmt-note', role: 'status' });
+  const banner = h('div', { className: 'cmt-banner', role: 'alert' });
+  const notices = {}, dismissed = {};
+  function notice(k, t) { // persistent warnings above the toolbar. Each one has a Dismiss button.
+    if (t) notices[k] = t; else delete notices[k];
+    const keys = Object.keys(notices).filter(x => !dismissed[x]);
+    banner.classList.toggle('cmt-show', keys.length > 0);
+    banner.replaceChildren(...keys.map(x => h('div', { className: 'cmt-row' }, h('span', { className: 'cmt-sp' }, notices[x]), btn('Dismiss', () => { dismissed[x] = true; notice(); }, 'cmt-sm'))));
+  }
   const statusEl = h('span', { className: 'cmt-status', role: 'status' });
   const bBrowse = btn('Browse', () => setMode('browse'), 'cmt-seg');
   const bComment = btn('Comment', () => setMode('comment'), 'cmt-seg');
   const bCount = btn('Comments (0)', () => togglePanel(), '');
   bCount.setAttribute('aria-controls', 'cmt-panel');
-  const bar = h('div', { className: 'cmt-bar', role: 'toolbar', 'aria-label': 'Review comments' }, note,
+  const bar = h('div', { className: 'cmt-bar', role: 'toolbar', 'aria-label': 'Review comments' }, banner, note,
     h('div', { className: 'cmt-seggrp', role: 'group', 'aria-label': 'Mode' }, bBrowse, bComment), bCount,
+    FRAME ? btn('Page comment', () => pageComment(), '') : '',
     btn('Copy as Markdown', e => copyMarkdown(e.currentTarget), 'cmt-primary cmt-wide'), statusEl);
   const filterBtns = ['open', 'resolved', 'all'].map(f => btn(f, () => { filter = f; render(); }, 'cmt-seg'));
   const verSel = h('select', { 'aria-label': 'Version', onchange: () => { viewVer = verSel.value; render(); } });
@@ -325,6 +373,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   function syncMode() {
     const on = prefs.mode === 'comment';
     document.documentElement.classList.toggle('cmt-on', on);
+    if (FRAME && boundDoc) { try { boundDoc.documentElement.classList.toggle('cmt-on', on); } catch (e) { /* old document is gone */ } }
     bComment.setAttribute('aria-pressed', on);
     bBrowse.setAttribute('aria-pressed', !on);
     updateNote();
@@ -333,7 +382,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   function updateNote() {
     note.textContent = !storageOk && mode !== 'shared' ? 'Not saved: browser storage is blocked. Comments stay in this tab only. Use Copy as Markdown before you leave.'
       : showHint && prefs.mode === 'comment' ? 'Comment mode is on. Click anything to comment. Press C for Browse mode.' + (CFG.reviewNote ? ' ' + CFG.reviewNote : '')
-      : mode === 'local' && syncMsg ? syncMsg : '';
+      : '';
   }
   function updateStatus(s) {
     if (s) statusMsg = s;
@@ -342,6 +391,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     updateNote();
   }
   function showScreen(id, user) {
+    if (FRAME) return gotoFrame(id);
     if (!screens.some(s => s.id === id)) return;
     screen = id;
     sections.forEach(s => { s.hidden = s.dataset.screen !== id; });
@@ -349,6 +399,66 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     try { history.replaceState(null, '', location.pathname + location.search + '#screen=' + encodeURIComponent(id)); } catch (e) { /* ignore */ }
     if (user) { closePop(); scrollTo(0, 0); }
     render();
+  }
+
+  // ---- Frame mode: the app runs in an iframe of the same origin ----
+  let started = false, navigating = 0, boundDoc = null, boundObs = null, laterT = 0, pinKey = '', pendingJump = null;
+  const srcOf = id => { const s = screenOf(id); return s ? s.src : id.startsWith('path:') ? id.slice(5) : ''; };
+  function gotoFrame(id) {
+    const src = srcOf(id);
+    if (!src) return;
+    closePop();
+    started = true;
+    navigating = Date.now() + 8000;   // the poll ignores the old page until the new one loads
+    screen = id;
+    frameEl.src = src;
+    render();
+  }
+  function syncFrame() { // runs on load and every 500 ms: follows full loads and client-side history changes
+    if (!started || navigating > Date.now()) return;
+    const d = frameDoc();
+    let p = null;
+    try { if (d && d.location.protocol !== 'about:') p = d.location.pathname; } catch (e) { /* not readable */ }
+    notice('frame', d ? null : 'This app runs on another origin, so pins cannot attach to its elements. Serve the app and this page from one origin, for example through review-proxy.py. Page comments still work.');
+    if (p === null) return;
+    const fresh = bindFrame(d);
+    if (pathId(p) !== screen) { screen = pathId(p); closePop(); render(); }
+    else if (fresh) relayout();   // a new document: its anchors exist now
+  }
+  function onFrameLoad() {
+    navigating = 0;
+    syncFrame();
+    const c = pendingJump && items.find(i => i.id === pendingJump);
+    pendingJump = null;
+    if (c) scrollToAnchor(c);
+  }
+  function scrollToAnchor(c) {
+    const el = anchorEl(c);
+    if (!el) return;
+    const w = el.ownerDocument.defaultView;
+    w.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + w.scrollY - w.innerHeight / 2));
+  }
+  function bindFrame(d) { // listen inside the iframe document. A full load replaces the document, so bind again
+    if (d === boundDoc) return false;
+    if (boundObs) boundObs.disconnect();
+    boundDoc = d;
+    const w = d.defaultView;
+    for (const [t, f] of [['mouseover', onOver], ['click', onClick], ['submit', onSubmit], ['keydown', onKey]]) w.addEventListener(t, f, true);
+    w.addEventListener('scroll', relayout, true);
+    w.addEventListener('resize', relayout);
+    d.documentElement.addEventListener('mouseleave', () => { hl.style.display = 'none'; });
+    const st = d.createElement('style');
+    st.textContent = 'html.cmt-on *{cursor:crosshair!important}';
+    (d.head || d.documentElement).append(st);
+    boundObs = new MutationObserver(() => { if (!laterT) laterT = setTimeout(() => { laterT = 0; relayout(); }, 120); });
+    boundObs.observe(d.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    syncMode();
+    return true;
+  }
+  function pageComment() { // a comment on the page, not on an element. Works when the iframe is on another origin
+    if (!mode) return;
+    const k = items.filter(c => c.screen === screen && c.version === VERSION && !c.path).length;
+    composer({ path: '', fx: 0, fy: 0, pageX: Math.max(40, innerWidth - 40), pageY: 70 + 40 * k, where: 'Page', version: VERSION });
   }
 
   // ---- Popover: composer for a new comment, or a thread ----
@@ -430,27 +540,27 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   }
 
   // ---- Render ----
-  function numbering() { // pin numbers count per screen and version, in creation order
-    const seen = {}, out = {};
-    [...items].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1)).forEach(c => {
-      const k = c.screen + '|' + c.version;
-      out[c.id] = seen[k] = (seen[k] || 0) + 1;
-    });
+  function numbering() { // pin numbers are the stored n: stable across deletes
+    const out = {};
+    items.forEach(c => { out[c.id] = c.n; });
     return out;
   }
   const inView = c => viewVer === 'all' || c.version === viewVer;
-  const screenRank = id => { const i = screens.findIndex(s => s.id === id); return i < 0 ? 999 : i; };
+  const screenRank = id => { const i = screens.indexOf(screenOf(id)); return i < 0 ? 999 : i; };
   function ordered() { // comments shown in the panel, also used by [ and ]
     return items.filter(c => inView(c) && (filter === 'all' || (filter === 'resolved') === c.resolved))
       .sort((a, b) => screenRank(a.screen) - screenRank(b.screen) || (a.version < b.version ? -1 : a.version > b.version ? 1 : 0) || nums[a.id] - nums[b.id]);
   }
   function placePins() {
-    for (const p of pinsBox.children) { const q = pt(p._c); if (q) { p.style.left = q.x + 'px'; p.style.top = q.y + 'px'; } }
+    for (const p of pinsBox.children) { const q = pt(p._c); if (q) { p.style.left = q.x + 'px'; p.style.top = q.y + 'px'; p.hidden = !!q.out; } }
   }
+  const pinItems = () => items.filter(c => c.screen === screen && c.version === (viewVer === 'all' ? VERSION : viewVer) && pt(c));
   function render() {
     nums = numbering();
-    const pinVer = viewVer === 'all' ? VERSION : viewVer;
-    pinsBox.replaceChildren(...items.filter(c => c.screen === screen && c.version === pinVer && pt(c)).map(c => {
+    const pins = pinItems();
+    pinKey = pins.map(c => c.id).join();
+    if (FRAME) tabs.querySelectorAll('.cmt-tab').forEach(t => t.setAttribute('aria-selected', !!screenOf(screen) && screenOf(screen).id === t.dataset.id));
+    pinsBox.replaceChildren(...pins.map(c => {
       const p = h('button', { type: 'button', className: 'cmt-pin' + (c.resolved ? ' cmt-done' : '') + (c.version !== VERSION ? ' cmt-old' : ''),
         'aria-label': 'Comment ' + nums[c.id] + ', ' + (c.resolved ? 'resolved' : 'open'), onclick: () => jump(c) }, String(nums[c.id]));
       p._c = c;
@@ -467,7 +577,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     });
     const rows = ordered();
     list.replaceChildren(...rows.map(c => h('button', { type: 'button', className: 'cmt-item' + (c.resolved ? ' cmt-done' : '') + (c.id === openId ? ' cmt-cur' : ''), onclick: () => jump(c) },
-      h('b', {}, '#' + nums[c.id]), h('span', { className: 'cmt-where' }, (screens.length > 1 && !c.where.startsWith(screenTitle(c.screen)) ? screenTitle(c.screen) + ' › ' : '') + c.where),
+      h('b', {}, '#' + nums[c.id]), h('span', { className: 'cmt-where' }, ((FRAME || screens.length > 1) && !c.where.startsWith(screenTitle(c.screen)) ? screenTitle(c.screen) + ' › ' : '') + c.where),
       h('span', { className: 'cmt-itext' }, c.text),
       c.version !== VERSION ? h('em', { className: 'cmt-tag' }, 'from ' + c.version) : '',
       c.resolved ? h('em', { className: 'cmt-tag' }, 'Resolved') : '',
@@ -478,10 +588,10 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
     updateStatus();
   }
   function jump(c) {
-    if (c.screen !== screen) showScreen(c.screen);
+    if (c.screen !== screen) { if (FRAME) pendingJump = c.id; showScreen(c.screen); }
     if (innerWidth <= 600) togglePanel(false);
-    const p = pt(c);
-    if (p) scrollTo(0, Math.max(0, p.y - innerHeight / 2));
+    if (FRAME) scrollToAnchor(c);
+    else { const p = pt(c); if (p) scrollTo(0, Math.max(0, p.y - innerHeight / 2)); }
     openId = c.id;
     editing = null;
     render();
@@ -549,33 +659,43 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   }
 
   // ---- Page events (capture phase, so the prototype never sees clicks in Comment mode) ----
-  document.addEventListener('mouseover', e => {
+  // The same handlers run on the page, and in frame mode on the iframe window. Coordinates add the iframe offset.
+  function onOver(e) {
     const t = e.target;
-    if (prefs.mode !== 'comment' || !(t instanceof Element) || t.closest('.cmt-ui')) { hl.style.display = 'none'; return; }
-    const r = (t === document.documentElement ? document.body : t).getBoundingClientRect();
-    Object.assign(hl.style, { display: 'block', left: r.left + scrollX + 'px', top: r.top + scrollY + 'px', width: r.width + 'px', height: r.height + 'px' });
-  }, true);
-  document.addEventListener('click', e => {
+    if (prefs.mode !== 'comment' || !isEl(t) || t === frameEl || t.closest('.cmt-ui')) { hl.style.display = 'none'; return; }
+    const d = t.ownerDocument, o = offset(), r = (t === d.documentElement ? d.body : t).getBoundingClientRect();
+    Object.assign(hl.style, { display: 'block', left: o.left + r.left + scrollX + 'px', top: o.top + r.top + scrollY + 'px', width: r.width + 'px', height: r.height + 'px' });
+  }
+  function onClick(e) {
     const t = e.target;
-    if (!(t instanceof Element) || t.closest('.cmt-ui')) return;
+    if (!isEl(t) || t.closest('.cmt-ui')) return;
     if (prefs.mode !== 'comment') { closePop(); return; }
     e.preventDefault(); e.stopPropagation();
+    if (FRAME) e.stopImmediatePropagation();
     if (!mode) return; // storage mode not detected yet
     showHint = false; updateNote();
-    const el = t === document.documentElement ? document.body : t, r = el.getBoundingClientRect();
+    const d = t.ownerDocument, o = offset(), el = t === d.documentElement ? d.body : t, r = el.getBoundingClientRect();
     const cx = e.detail ? e.clientX : r.left + r.width / 2, cy = e.detail ? e.clientY : r.top + r.height / 2; // keyboard clicks have no position
     const frac = (v, size) => (size ? Math.min(1, Math.max(0, v / size)) : 0);
-    composer({ path: pathOf(el), fx: frac(cx - r.left, r.width), fy: frac(cy - r.top, r.height), pageX: cx + scrollX, pageY: cy + scrollY, where: whereOf(el) });
-  }, true);
-  document.addEventListener('submit', e => { if (prefs.mode === 'comment' && !e.target.closest('.cmt-ui')) e.preventDefault(); }, true);
-  document.addEventListener('keydown', e => {
+    composer({ path: pathOf(el), fx: frac(cx - r.left, r.width), fy: frac(cy - r.top, r.height), pageX: o.left + cx + scrollX, pageY: o.top + cy + scrollY, where: whereOf(el) });
+  }
+  function onSubmit(e) { if (prefs.mode === 'comment' && !e.target.closest('.cmt-ui')) e.preventDefault(); }
+  function onKey(e) {
     if (e.key === 'Escape') { if (pop) closePop(); else togglePanel(false); return; }
-    if (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]')) return;
+    if (isEl(e.target) && e.target.closest('input,textarea,select,[contenteditable]')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'c' || e.key === 'C') setMode(prefs.mode === 'comment' ? 'browse' : 'comment');
     else if (e.key === '[' || e.key === ']') step(e.key === ']' ? 1 : -1);
-  });
-  const relayout = () => { placePins(); placePop(); };
+  }
+  document.addEventListener('mouseover', onOver, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('submit', onSubmit, true);
+  document.addEventListener('keydown', onKey);
+  const relayout = () => {
+    if (FRAME && pinItems().map(c => c.id).join() !== pinKey) render(); // an anchor appeared or vanished in the app
+    else placePins();
+    placePop();
+  };
   addEventListener('resize', relayout);
   addEventListener('load', relayout);
   addEventListener('hashchange', () => showScreen(hashScreen()));
@@ -585,9 +705,14 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
   root.append(hl, pinsBox, panel, bar);
   document.documentElement.append(root);
   if (screens.length > 1) document.body.prepend(tabs);
-  if (screens.length) showScreen(screen); else render();
+  if (FRAME) {
+    frameEl.addEventListener('load', onFrameLoad);
+    setInterval(syncFrame, 500);
+    render();
+    Promise.resolve(window.cmtFrameReady).catch(() => {}).then(() => gotoFrame(screens.length ? screen : 'path:/'));   // after the optional auto-login
+  } else if (screens.length) showScreen(screen); else render();
   syncMode();
-  window.cmt = { exportMarkdown, exportJSON, importJSON, mode: () => mode || 'local' };
+  window.cmt = { exportMarkdown, exportJSON, importJSON, mode: () => mode || 'local', screen: () => screen };
   detect();
 })();
 </script>

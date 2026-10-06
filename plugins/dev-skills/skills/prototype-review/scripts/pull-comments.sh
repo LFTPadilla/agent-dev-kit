@@ -51,12 +51,16 @@ one = lambda s: " ".join(s.split())
 def order(c):
     return (c["createdAt"], c["id"])
 
-# Pin numbers count per screen and version in creation order, as in the page.
-nums, seen = {}, {}
+# Pin numbers are the stored n, as in the page. Old comments without n get the next free number in creation order.
+nums, top = {}, {}
+for c in comments:
+    k = (c["screen"], c["version"])
+    top[k] = max(top.get(k, 0), c.get("n") or 0)
 for c in sorted(comments, key=order):
     k = (c["screen"], c["version"])
-    seen[k] = seen.get(k, 0) + 1
-    nums[c["id"]] = seen[k]
+    if not c.get("n"):
+        top[k] += 1
+    nums[c["id"]] = c.get("n") or top[k]
 
 # Screen order and titles come from the page. Without them, use first-seen order and the screen id.
 titles = {s["id"]: s["title"] for s in cfg["screens"]}

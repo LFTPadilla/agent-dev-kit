@@ -12,7 +12,7 @@
 const MAX = { text: 4000, author: 80, where: 200, path: 1000, screen: 64, version: 20, comments: 500, replies: 100, body: 200000 };
 const ID = /^[a-z0-9]{4,40}$/;
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const COMMENT_FIELDS = ['project', 'type', 'id', 'screen', 'version', 'path', 'fx', 'fy', 'pageX', 'pageY', 'where', 'text', 'author', 'createdAt', 'resolved', 'replies'];
+const COMMENT_FIELDS = ['project', 'type', 'id', 'n', 'screen', 'version', 'path', 'fx', 'fy', 'pageX', 'pageY', 'where', 'text', 'author', 'createdAt', 'resolved', 'replies'];
 const REPLY_FIELDS = ['project', 'type', 'commentId', 'id', 'text', 'author', 'createdAt'];
 const PATCH_FIELDS = ['project', 'id', 'replyId', 'text', 'resolved', 'author'];
 const DELETE_PARAMS = ['project', 'id', 'replyId', 'author'];
@@ -55,6 +55,7 @@ async function handle(request, url, env) {
 
   const key = 'p:' + project;
   const list = (await env.COMMENTS.get(key, 'json')) || [];
+  backfill(list);
   if (method === 'GET') return json({ comments: list });
 
   let status = 200;
@@ -128,6 +129,7 @@ function create(list, b) {
   exact(Object.keys(b), COMMENT_FIELDS);
   if (list.length >= MAX.comments) throw fail(422, 'comment limit reached');
   if (b.replies !== undefined && (!Array.isArray(b.replies) || b.replies.length > MAX.replies)) throw fail(400, 'invalid replies');
+  if (b.n !== undefined) num(b.n, 'n'); // accepted and ignored: the server numbers comments
   const c = {
     id: id(b.id, 'id'),
     screen: text(b.screen ?? 'main', 'screen', MAX.screen),
@@ -142,7 +144,19 @@ function create(list, b) {
     replies: (b.replies || []).map(reply),
   };
   if (list.some((x) => x.id === c.id)) throw fail(409, 'comment exists');
+  c.n = nextN(list, c);
   list.push(c);
+}
+
+// Pin numbers are stable: the server sets n once (highest n of the same screen and version, plus 1) and never changes it.
+// A delete leaves a gap. Old comments without n get the next free number once, in creation order.
+const group = (c) => c.screen + '|' + c.version;
+function nextN(list, c) {
+  return list.reduce((m, x) => (group(x) === group(c) && x.n > m ? x.n : m), 0) + 1;
+}
+function backfill(list) {
+  const byAge = (a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : 1);
+  [...list].sort(byAge).forEach((c) => { if (!c.n) c.n = nextN(list, c); });
 }
 
 function find(list, cid) {
