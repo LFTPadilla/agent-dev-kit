@@ -161,7 +161,7 @@
         "playwright"
       ]
     },
-    "prototype-review": {
+    "mockup-review": {
       "source": "local",
       "license": "MIT",
       "visibility": "public",
@@ -170,7 +170,17 @@
         "node (npm exec wrangler)",
         "python3",
         "Cloudflare account (deploy only)",
-        "tailscale (optional, running-app review)",
+        "playwright (tests only)"
+      ]
+    },
+    "live-app-review": {
+      "source": "local",
+      "license": "MIT",
+      "visibility": "public",
+      "risk": "medium",
+      "dependencies": [
+        "python3",
+        "tailscale (human runs funnel)",
         "playwright (tests only)"
       ]
     },

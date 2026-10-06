@@ -13,7 +13,7 @@
    [how-it-fits-together.md](how-it-fits-together.md), and
    [jev/](jev/) for the Jev Review loop.
 
-## Skills (29)
+## Skills (30)
 
 ### Orchestration (agentic core)
 
@@ -36,7 +36,8 @@
 | `drawio-skill` | NL → editable `.drawio` diagrams (presets, 10k+ shapes, AI/LLM logos, PNG/SVG/PDF export) — when you want an *editable* diagram, not just a PNG. Needs draw.io desktop CLI. Vendored, MIT. | "make an architecture/ER/UML diagram", "diagram I can edit" |
 | `explain-concept` | Router for explanations: picks a `file:line` trail, a rendered diagram, an editable draw.io file, or a narrated video | "explain this", "how does X work" |
 | `explainer-video` | Narrated faceless explainer video via HyperFrames + TTS → `renders/video.mp4`. Needs node/ffmpeg; Deepgram key optional | "make a video explaining", "explainer video" |
-| `prototype-review` | Single-file clickable UI prototype with a built-in comment layer (screens, threads, versions, export), hosted on Cloudflare Workers with a shared KV comment API. For reviewers outside your org when artifacts cannot be shared. Also reviews a running local app through a token-gated proxy (`review-proxy.py`) that the human exposes with Tailscale Funnel. Needs node and a Cloudflare account to deploy, or python3 and Tailscale for the proxy. | "prototype for a client", "share a mockup for feedback", "clickable prototype with comments", "artifact cannot be shared" |
+| `mockup-review` | Single-file clickable STATIC UI prototype with a built-in comment layer (screens, threads, versions, export), hosted on Cloudflare Workers with a shared KV comment API. For reviewers outside your org when artifacts cannot be shared. Needs node and a Cloudflare account to deploy. | "prototype for a client", "share a mockup for feedback", "clickable prototype with comments", "artifact cannot be shared" |
+| `live-app-review` | Review a RUNNING local app with outside reviewers: a token-gated proxy (`review-proxy.py`) serves the real app plus a wrapper with the same comment layer, pinned to real elements. Optional auto-login. The human exposes it with Tailscale Funnel. Needs python3 and Tailscale. | "review a running app", "share my local app for feedback", "expose localhost for review" |
 | `tex-render` | LaTeX math → PNG/SVG (MathJax) | "render this equation as an image" |
 | `image-finalize` | Two-stage image gen (draft → polish) | "generate an image", "refine this image" |
 | `voice-studio` | Expressive local speech synthesis and audio playback via VoiceStudio + ROCm GPU. Supports 18 non-verbal tokens (`[laughter]`, `[breathing]`, `[sigh]`), background async playback (`vsay -b`), and custom voice profiles. | "voice synthesis", "tts", "speech", "say aloud", "voice response" |

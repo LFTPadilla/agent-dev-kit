@@ -24,7 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-- `prototype-review` skill: single-file clickable prototype with a built-in comment layer, a Cloudflare Worker comment API, deploy and pull scripts, and a headless layer test. It also reviews a running local app through `review-proxy.py` (token gate, frame mode, optional auto-login) and exposed with Tailscale Funnel, with pin numbers that never change
+- `mockup-review` skill: single-file clickable prototype with a built-in comment layer, a Cloudflare Worker comment API, deploy and pull scripts, and a headless layer test
+- `live-app-review` skill: reviews a running local app through `review-proxy.py` (token gate, frame mode, optional auto-login) exposed with Tailscale Funnel, with pin numbers that never change
+- One canonical comment layer in `mockup-review/assets/layer/layer.html`. `inject.py` builds both templates from it, and each test script fails when a template layer drifts
 - Opt-in Jev Review wiring (`scripts/install-jev-review.sh`) for Hermes and Codex
 - `docs/jev/` as the single source of truth for the Jev Review loop, install, and harness map
 
