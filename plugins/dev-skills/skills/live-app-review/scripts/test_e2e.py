@@ -307,6 +307,24 @@ def phase1(browser):
             page.wait_for_timeout(900)
             assert inside(pin_vs_box(page))
 
+        @check("e2e 6b: Tablet and Mobile keep 834x1112 and 390x844 in a window that is shorter than the preset")
+        def _():
+            page.set_viewport_size({"width": 1440, "height": 700})
+            size = lambda: page.evaluate("() => { const r = document.getElementById('cmt-frame').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }")  # noqa: E731
+            try:
+                page.click('[data-vp="tablet"]')
+                page.wait_for_timeout(700)
+                assert size() == [834, 1112], size()
+                page.click('[data-vp="mobile"]')
+                page.wait_for_timeout(700)
+                assert size() == [390, 844], size()
+                page.click('[data-vp="desktop"]')
+                page.wait_for_timeout(700)
+                assert size()[0] == 1440 and size()[1] <= 700, size()  # desktop fills the window again, no page scroll
+                assert page.evaluate("() => document.documentElement.scrollHeight <= innerHeight")
+            finally:
+                page.set_viewport_size({"width": 1440, "height": 1100})
+
         @check("e2e 7: read-only blocks a POST with the toast, allowWrite lets one through, and nothing changed in the app")
         def _():
             page.get_by_role("button", name="Browse").click()

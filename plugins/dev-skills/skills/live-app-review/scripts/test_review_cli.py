@@ -39,8 +39,10 @@ import argparse, http.server, json, os, secrets, sys, time
 import urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 ap = argparse.ArgumentParser()
-ap.add_argument("--config"); ap.add_argument("--port", type=int); ap.add_argument("--public-host"); ap.add_argument("--expires-at")
+ap.add_argument("--config"); ap.add_argument("--port", type=int); ap.add_argument("--public-host"); ap.add_argument("--expires-at"); ap.add_argument("--check", action="store_true")
 a = ap.parse_args()
+if a.check:
+    print("ok"); sys.exit(0)
 cfg = json.load(open(a.config))
 token, cookie = os.environ["REVIEW_TOKEN"], secrets.token_hex(16)
 apps = {x["name"]: x["port"] for x in cfg.get("apps", [])}
@@ -307,7 +309,7 @@ def _(e):
     cmd = (Path(f"/proc/{[c for c in st['components'] if c['name'] == 'proxy'][0]['pid']}/cmdline").read_bytes().split(b"\0"))
     assert b"--expires-at" in cmd and b"--config" in cmd and f"{e.proxy}".encode() in cmd and e.state()["publicHost"] == HOST
     assert (e.dir / ".review" / "proxy.log").read_text().count("listening") == 1
-    token = (e.dir / ".review" / "token").read_text().strip()
+    token = e.link(r).rsplit("t=", 1)[1]
     assert b"".join(cmd).find(token.encode()) < 0
     e.run("down")
     assert wait_for(lambda: not any(group_alive(c["pgid"]) for c in st["components"]), 5)
@@ -478,13 +480,34 @@ def _(e):
     assert row["status"] == "WARN" and row["fix"] == "Operator is not set. Without it, Funnel needs sudo. Run once: sudo tailscale set --operator=$USER", row
 
 
-@named("funnel: a failed funnel off still stops everything (exit 5)")
+@named("funnel: a failed funnel off stops everything (exit 5), keeps a funnel marker, and a later down retries")
 def _(e):
     assert e.run("up", "--funnel").returncode == 0
     st = e.state()
     d = e.run("down", env=dict(FAKE_TS_FAIL_OFF="1"))
-    assert d.returncode == 5 and "Funnel may still be on. Run: tailscale funnel status" in d.stderr, d.stderr
-    assert e.state() is None and not busy(e.proxy) and not any(group_alive(c["pgid"]) for c in st["components"])
+    assert d.returncode == 5 and "Funnel may still be on" in d.stderr, d.stderr
+    assert not busy(e.proxy) and not any(group_alive(c["pgid"]) for c in st["components"])
+    left = e.state()
+    assert left and left["funnel"]["on"] is True and left["components"] == [], left  # the marker: nothing runs, Funnel may be on
+    up = e.run("up", env=dict(FAKE_TS_FAIL_OFF="1"))  # a new up must not start while Funnel is still on
+    assert up.returncode == 5 and not busy(e.api), (up.returncode, up.stderr)
+    d = e.run("down")
+    assert d.returncode == 0 and e.state() is None, d.stderr
+    assert e.calls()[-1].endswith("off") and (e.ts / "funnel.json").exists() is False
+
+
+@named("watchdog: a failed funnel off at expiry keeps the marker, retries, and down finishes the job", edit=lambda c: c.__setitem__("ttl", "5s"))
+def _(e):
+    assert e.run("up", "--funnel", env=dict(FAKE_TS_FAIL_OFF="1")).returncode == 0
+    wd = [c for c in e.state()["components"] if c["name"] == "watchdog"][0]
+    assert wait_for(lambda: not busy(e.proxy), 20), "the watchdog did not stop the proxy"
+    log = e.dir / ".review" / "watchdog.log"
+    assert wait_for(lambda: "down failed (exit 5)" in log.read_text(), 10), log.read_text()
+    left = e.state()
+    assert left and left["funnel"]["on"] is True and (e.ts / "funnel.json").exists(), left
+    d = e.run("down")  # no failure switch now
+    assert d.returncode == 0 and e.state() is None and not (e.ts / "funnel.json").exists(), d.stderr
+    assert wait_for(lambda: not pid_alive(wd["pid"]), 15), "the watchdog did not exit"
 
 
 @named("preflight: one row per check, each fake switch gives the right result")
@@ -740,10 +763,9 @@ def _(e):
     assert re.search(r"verify: \d+ passed, 0 failed, \d+ warnings", v.stdout)
     j = json.loads(e.run("verify", "--local", "--json", "--screenshots-dir", str(e.dir / "shots2"), timeout=180).stdout)
     assert j["ok"] and (e.dir / "shots2" / "errors.png").exists()
-    token = (e.dir / ".review" / "token").read_text().strip()
-    (e.dir / ".review" / "token").unlink()
-    assert e.run("verify", "--local").returncode == 6
-    assert e.run("verify", "--local", env=dict(REVIEW_TOKEN=token)).returncode == 0  # REVIEW_TOKEN is the fallback
+    token = e.run("link").stdout.strip().rsplit("t=", 1)[1]  # the token comes from the proxy environment, there is no token file
+    assert not (e.dir / ".review" / "token").exists()
+    assert e.run("verify", "--local", env=dict(REVIEW_TOKEN=token)).returncode == 0  # REVIEW_TOKEN wins when it is set
     bad = e.run("verify", "--local", "--json", env=dict(REVIEW_TOKEN="wrong-token"), timeout=60)  # a wrong token fails fast, with no tab waits
     rows = {x["id"]: x for x in json.loads(bad.stdout)["checks"]}
     assert bad.returncode == 1 and rows["token"]["status"] == "FAIL" and rows["tab:home"]["detail"].startswith("not run"), rows
@@ -803,8 +825,7 @@ def _(e):
     r = e.run("up", "--funnel")
     assert r.returncode == 0, r.stderr
     link = e.link(r)
-    token = (e.dir / ".review" / "token").read_text().strip()
-    assert link.endswith("t=" + token)
+    token = link.rsplit("t=", 1)[1]
     allowed = {link}
     outs.append(("up", "\n".join(x for x in r.stdout.splitlines() if x not in allowed), r.stderr))
     # the cookie value comes from the stub proxy (or the real one)
@@ -854,14 +875,14 @@ def _(e):
     assert not any(token in x for x in e.calls())
 
 
-@named("secrets: files hold the token only in .review/token, modes are private", edit=no_ttl)
+@named("secrets: no file holds the token, modes are private", edit=no_ttl)
 def _(e):
     r = e.run("up")
     run = e.dir / ".review"
-    tok = (run / "token").read_text().strip()
-    assert stat.S_IMODE((run / "token").stat().st_mode) == 0o600 and stat.S_IMODE((run / "state.json").stat().st_mode) == 0o600
+    tok = e.link(r).rsplit("t=", 1)[1]
+    assert not (run / "token").exists() and stat.S_IMODE((run / "state.json").stat().st_mode) == 0o600
     for f in run.iterdir():
-        if f.is_file() and f.name != "token":
+        if f.is_file():
             assert tok.encode() not in f.read_bytes(), f.name
     for f in e.dir.rglob("*"):
         if f.is_file() and ".review" not in f.parts and f.name != "review.json":
@@ -870,6 +891,102 @@ def _(e):
             except OSError:
                 pass
     assert r.returncode == 0
+
+
+@named("up: an up that died half way leaves a stale state, and the next up starts everything", edit=no_ttl)
+def _(e):
+    slow = ("import runpy, sys, time; time.sleep(6); sys.argv = ['fixture_app.py', '--mode', 'web', '--port', sys.argv[1]]; "
+            "runpy.run_path('fixture_app.py', run_name='__main__')")
+    c = e.cfg()
+    c["apps"][1]["command"] = ["python3", "-c", slow, "{port}"]
+    e.save(c)
+    p = subprocess.Popen([sys.executable, str(REVIEW), "-C", str(e.dir), "up"], env=e.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert wait_for(lambda: e.state() and any(x["name"] == "web" for x in e.state()["components"]), 15), "up did not reach the slow app"
+    p.kill()  # SIGKILL: no cleanup runs
+    p.wait()
+    e.track()
+    st = e.state()
+    assert st and not st.get("complete") and not any(x["name"] == "proxy" for x in st["components"]), st
+    r = e.run("up", timeout=120)
+    assert r.returncode == 0 and "Share link:" in r.stdout, (r.returncode, r.stdout, r.stderr)
+    st = e.state()
+    assert st["complete"] is True and [x["name"] for x in st["components"]] == ["api", "web", "proxy"], st
+    assert busy(e.proxy) and busy(e.web) and busy(e.api)
+
+
+@named("up: SIGTERM during start rolls back like Ctrl-C", edit=no_ttl)
+def _(e):
+    c = e.cfg()
+    c["apps"][1]["command"] = ["python3", "-c", "import time; time.sleep(60)"]
+    c["apps"][1]["health"]["timeoutSeconds"] = 60
+    e.save(c)
+    p = subprocess.Popen([sys.executable, str(REVIEW), "-C", str(e.dir), "up"], env=e.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert wait_for(lambda: e.state() and any(x["name"] == "web" for x in e.state()["components"]), 15)
+    e.track()
+    p.terminate()
+    p.wait(timeout=30)
+    assert wait_for(lambda: e.state() is None, 5) and not busy(e.api), "state or app left behind"
+    assert all(not group_alive(g) for g in e.pgids)
+
+
+@named("up --funnel on a running review without Funnel is an error, not a silent no-op", edit=no_ttl)
+def _(e):
+    assert e.run("up").returncode == 0
+    r = e.run("up", "--funnel")
+    assert r.returncode == 1 and "Funnel off" in r.stderr and "review.py down" in r.stderr and "Share link:" not in r.stdout, (r.returncode, r.stderr)
+    assert not any("--bg" in x for x in e.calls()) and e.state()["funnel"]["on"] is False
+    assert e.run("up", "--no-funnel").returncode == 0 and e.run("up").returncode == 0
+
+
+@named("down: kills the children of an app whose leader died first", edit=no_ttl)
+def _(e):
+    (e.dir / "w.py").write_text("import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-m', 'http.server', sys.argv[1], '--bind', '127.0.0.1'])\ntime.sleep(600)\n")
+    c = e.cfg()
+    c["apps"][1]["command"] = ["python3", "w.py", "{port}"]
+    c["apps"][1]["health"]["url"] = "http://127.0.0.1:{port}/"
+    e.save(c)
+    assert e.run("up").returncode == 0
+    web = [x for x in e.state()["components"] if x["name"] == "web"][0]
+    os.kill(web["pid"], signal.SIGKILL)  # the leader dies, the http.server child lives on
+    assert wait_for(lambda: not pid_alive(web["pid"]), 5) and busy(e.web)
+    d = e.run("down")
+    assert d.returncode == 0, d.stderr
+    assert wait_for(lambda: not busy(e.web), 8), "the orphan child still listens"
+    assert not group_alive(web["pgid"]) and e.state() is None
+
+
+@named("config: the names proxy, watchdog and funnel are reserved for apps (exit 2)")
+def _(e):
+    for name in ("proxy", "watchdog", "funnel"):
+        c = e.cfg()
+        c["apps"][0]["name"] = name
+        e.save(c)
+        r = e.run("up")
+        assert r.returncode == 2 and "reserved" in r.stderr and not busy(e.web), (name, r.returncode, r.stderr)
+
+
+@named("preflight and up: a mock rule that only the proxy rejects fails before any app starts")
+def _(e):
+    c = e.cfg()
+    c["mocks"] = [{"path": "/x/{id}", "by": "zz", "table": {}, "json": 1}]
+    e.save(c)
+    real = dict(REVIEW_PROXY_SCRIPT=str(SCRIPTS / "review-proxy.py"))
+    p = e.run("preflight", env=real)
+    assert p.returncode == 1 and "proxy-config" in p.stdout and "by must name" in p.stdout, p.stdout
+    u = e.run("up", env=real)
+    assert u.returncode == 1 and "by must name" in u.stdout and not busy(e.api) and e.state() is None, (u.returncode, u.stdout)
+
+
+@named("config: an argument that looks like a secret gives a warning without the value")
+def _(e):
+    val = "v" + secrets.token_hex(6)
+    c = e.cfg()
+    c["reset"]["command"] = ["python3", "fixture_reset.py", "--db-password=" + val]
+    c["appVersion"] = {"command": ["git", "--token=" + val]}
+    e.save(c)
+    r = e.run("preflight")
+    assert "reset.command has an argument that looks like a secret (--db-password=...)" in r.stderr and "appVersion.command" in r.stderr, r.stderr
+    assert val not in r.stdout + r.stderr
 
 
 failed = [(n, e) for n, e in results if e]

@@ -201,6 +201,7 @@ def run_local(browser, base, served):
         page.reload()
         page.wait_for_selector("#cmt-root[data-mode]", state="attached")
         assert len(page.evaluate("cmt.exportJSON().comments")) == 2
+        assert not any("appVersion" in c for c in page.evaluate("cmt.exportJSON().comments")), "a static mockup has no app version"
         p2 = open_page(ctx, base + "/#screen=b")
         expect(p2.get_by_role("tab", name="Beta")).to_have_attribute("aria-selected", "true")
         expect(p2.locator("#b-title")).to_be_visible()
@@ -675,7 +676,7 @@ def run_deploy_guard(tmp):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="prototype-review-test-"))
+    tmp = Path(tempfile.mkdtemp(prefix="mockup-review-test-"))
     served = tmp / "static"
     served.mkdir()
     (served / "index.html").write_text(fixture(), encoding="utf-8")

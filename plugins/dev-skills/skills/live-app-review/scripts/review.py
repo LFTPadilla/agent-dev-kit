@@ -14,7 +14,7 @@ Python 3.9+, standard library only.
 Exit codes: 0 ok, 1 a check failed, 2 usage or invalid review.json, 3 security refusal,
 4 an app or the proxy is not healthy, 5 a tailscale command failed, 6 nothing is running.
 Messages go to stderr. Tables, JSON and the share link go to stdout.
-Runtime files live in <DIR>/.review/. The review token is only in .review/token and in the one link that `up` and `link` print.
+Runtime files live in <DIR>/.review/. The review token is never written to a file. It lives in the proxy environment and in the link that `up` and `link` print.
 """
 import argparse
 import contextlib
@@ -25,6 +25,7 @@ import os
 import pwd
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -44,6 +45,8 @@ SECRET_KEY = re.compile(r"pass|secret|token|key|credential|auth", re.I)
 SUDO_CASE = re.compile(r"access denied|permission denied|operator", re.I)
 SUDO_LINES = "Run once: sudo tailscale set --operator=$USER\nThen run: review.py up"
 FUNNEL_PORTS = (443, 8443, 10000)
+RESERVED = ("proxy", "watchdog", "funnel")  # component names that review.py uses itself
+WATCHDOG_RETRIES, WATCHDOG_RETRY_SECONDS = 6, 5
 HAS_PROC = Path("/proc/self/stat").exists()
 _children = []  # Popen objects that this process started. They are reaped in the wait loops.
 
@@ -152,6 +155,8 @@ def validate(raw):
         w = f"apps[{i}]"
         _keys(a, ["name", "command", "cwd", "envFile", "env", "port", "health"], w)
         name = _str(a, "name", w + ".", rx=r"[a-z][a-z0-9-]{0,31}")
+        if name in RESERVED:
+            die(2, f"{w}: the name {name} is reserved. Use another app name")
         if name in seen:
             die(2, f"{w}: duplicate app name {name}")
         seen.add(name)
@@ -252,6 +257,14 @@ def validate(raw):
         _str(s, "note", w + ".", default="", lo=0, hi=300)
         _str(s, "highlight", w + ".", default="", lo=0, hi=200)
     c["frame"] = {"screens": [dict(s, title=s.get("title", s["id"])) for s in scr]}
+    argvs = [(f"app {a['name']}", a["command"]) for a in c["apps"] if a["command"]] + ([("reset.command", r["command"])] if r else [])
+    if isinstance(av, dict):
+        argvs.append(("appVersion.command", shlex.split(av["command"]) if isinstance(av["command"], str) else av["command"]))
+    for where, argv in argvs:
+        for x in argv:
+            k, eq, v = x.partition("=") if isinstance(x, str) else ("", "", "")
+            if eq and v and SECRET_KEY.search(k):
+                eprint(f"warning: {where} has an argument that looks like a secret ({k}=...). Arguments are visible in ps. Use an env file instead")
     # Security refusals come after the structure checks.
     for a in c["apps"]:
         bad = sorted(k for k in a["env"] if SECRET_KEY.search(k))
@@ -374,11 +387,18 @@ def save_state(rd, st):
 
 
 def read_token(rd):
-    try:
-        t = (rd / RUN / "token").read_text(encoding="utf-8").strip()
-    except OSError:
-        t = os.environ.get("REVIEW_TOKEN", "")
-    return t or None
+    """The token is never stored in a file. REVIEW_TOKEN wins when it is set. Else read it from the environment of the running proxy (Linux)."""
+    if os.environ.get("REVIEW_TOKEN"):
+        return os.environ["REVIEW_TOKEN"]
+    for c in (read_state(rd) or {}).get("components", []):
+        if c.get("kind") == "proxy" and is_ours(c):
+            try:
+                for item in Path(f"/proc/{c['pid']}/environ").read_bytes().split(b"\0"):
+                    if item.startswith(b"REVIEW_TOKEN="):
+                        return item[len(b"REVIEW_TOKEN="):].decode() or None
+            except OSError:
+                pass
+    return None
 
 
 def share_link(st, token):
@@ -441,11 +461,21 @@ def group_alive(pgid):
         return True
 
 
+def orphan_group(c):
+    """True when the group leader is gone but members still run. The kernel keeps a PGID reserved while a member lives, so a dead leader means the group is ours."""
+    pgid = c.get("pgid") or c.get("pid")
+    if not HAS_PROC or not pgid:
+        return False
+    lead = proc_info(pgid)
+    if lead and lead[0] not in ("Z", "X"):  # a live process with this PID leads the group: either ours, or a recycled PID that is not ours
+        return False
+    return any((i := proc_info(int(d.name))) and i[1] == pgid and i[0] not in ("Z", "X") for d in Path("/proc").iterdir() if d.name.isdigit())
+
+
 def stop(c):
-    # ponytail: a group is signaled only while its leader is ours. A leader that died first leaves its children alone.
-    if not is_ours(c):
-        return
     pgid = c.get("pgid") or c["pid"]
+    if not is_ours(c) and not orphan_group(c):
+        return
     for sig, wait in ((signal.SIGTERM, 10.0), (signal.SIGKILL, 5.0)):
         try:
             if pgid == os.getpgrp():
@@ -541,6 +571,18 @@ def current_user():
     return pwd.getpwuid(os.getuid()).pw_name
 
 
+def proxy_config_problem(rd):
+    """Run the proxy in check mode: it applies every rule of review.json that the proxy enforces. None when it accepts the file."""
+    script = os.environ.get("REVIEW_PROXY_SCRIPT") or str(HERE / "review-proxy.py")
+    try:
+        r = subprocess.run([sys.executable, script, "--config", str(rd / "review.json"), "--check"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return "the proxy check did not run"
+    if r.returncode == 0:
+        return None
+    return (r.stderr.strip().splitlines() or ["the proxy rejects review.json"])[-1]
+
+
 def preflight(rd, cfg, funnel_on, state=None):
     rows = []
 
@@ -548,6 +590,8 @@ def preflight(rd, cfg, funnel_on, state=None):
         rows.append({"id": cid, "status": status, "message": msg, "fix": fix})
 
     add("config", "PASS", "review.json is valid")
+    bad = proxy_config_problem(rd)
+    add("proxy-config", "FAIL" if bad else "PASS", bad or "the proxy accepts review.json", "Fix review.json" if bad else "")
     for f in env_files(cfg, rd):
         p = env_problem(f)
         add(f"envfile:{f}", "FAIL" if p else "PASS", p[1] if p else "mode and owner are correct", f"chmod 600 {f}" if p else "")
@@ -650,7 +694,11 @@ def fail_start(rd, st, name, logname, msg):
     die(4, "")
 
 
-def cmd_up(rd, cfg, funnel, skip_pre):
+def die_on_signal(signum, _frame):  # SIGTERM and SIGHUP run the same rollback as Ctrl-C
+    raise SystemExit(128 + signum)
+
+
+def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
     expiry_for(cfg)  # an expiresAt in the past is an error before anything starts
     envs = {}
     for f in env_files(cfg, rd):
@@ -658,11 +706,15 @@ def cmd_up(rd, cfg, funnel, skip_pre):
     with lock(rd):
         st = read_state(rd)
         if st:
-            if all(is_ours(c) for c in managed(st)):
+            # Only a finished `up` writes "complete". A state without it came from an interrupted start, so it is stale.
+            if st.get("complete") and any(c["kind"] == "proxy" for c in managed(st)) and all(is_ours(c) for c in managed(st)):
+                if explicit is not None and explicit != bool((st.get("funnel") or {}).get("on")):
+                    die(1, f"This review already runs with Funnel {'on' if (st.get('funnel') or {}).get('on') else 'off'}. Run: review.py down, then review.py up {'--funnel' if explicit else '--no-funnel'}")
                 print_status(rd, st)
                 return 0
             eprint("Found a stale state. Stopping what is left.")
-            do_down(rd, st)
+            if do_down(rd, st) == 5:
+                die(5, "Funnel is still on from the earlier run. Fix tailscale, then run: review.py down")
         if not skip_pre:
             rows = preflight(rd, cfg, funnel)
             if any(r["status"] == "FAIL" for r in rows):
@@ -678,7 +730,8 @@ def cmd_up(rd, cfg, funnel, skip_pre):
         fport, pport = cfg["funnel"]["port"], cfg["proxy"]["port"]
         run = ensure_run(rd)
         token = secrets.token_urlsafe(24)
-        write_private(run / "token", token + "\n")
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, die_on_signal)
         st = {"version": 1, "startedAt": iso(now_utc()), "expiresAt": iso(expiry) if expiry else None, "publicHost": host,
               "proxyPort": pport, "funnel": {"on": False, "port": fport}, "components": []}
         save_state(rd, st)
@@ -735,19 +788,23 @@ def cmd_up(rd, cfg, funnel, skip_pre):
                     fail_start(rd, st, "proxy", "proxy.log", "proxy was not ready after 15 s")
                 time.sleep(0.2)
             if funnel:
+                st["funnel"]["on"] = True  # set before the call: a timeout may leave Funnel half on, and down must turn it off
+                save_state(rd, st)
                 r = ts(["funnel", "--bg", f"--https={fport}", f"http://127.0.0.1:{pport}"], 60)
                 out = "" if r is None else (r.stdout + r.stderr)
                 if r is None or r.returncode != 0:
+                    if r is not None:  # tailscale refused the command, so Funnel is not on
+                        st["funnel"]["on"] = False
                     do_down(rd, st)
                     die(5, SUDO_LINES if SUDO_CASE.search(out) else (out.strip() or "tailscale funnel failed to run"))
-                st["funnel"]["on"] = True
-                save_state(rd, st)
             if expiry:
                 argv = [sys.executable, str(Path(__file__).resolve()), "-C", str(rd), "_watchdog"]
                 p, info = spawn(rd, argv, rd, child_env(), "watchdog.log")
                 st["components"].append({"name": "watchdog", "kind": "watchdog", **info})
                 pidfile(rd, "watchdog", p.pid)
                 save_state(rd, st)
+            st["complete"] = True
+            save_state(rd, st)
         except BaseException:
             if read_state(rd):  # a Stop that already ran do_down has removed it
                 do_down(rd, st)
@@ -764,7 +821,7 @@ def do_down(rd, st, skip=None):
     f = st.get("funnel") or {}
     if f.get("on"):
         r = ts(["funnel", f"--https={f['port']}", "off"], 60)
-        funnel_failed = r is None or r.returncode != 0
+        funnel_failed = (r is None or r.returncode != 0) and funnel_state(st) != "off"  # off may fail only because nothing was served
     comps = st.get("components", [])
     order = [c for c in comps if c["kind"] == "watchdog"] + [c for c in comps if c["kind"] == "proxy"] + [c for c in comps if c["kind"] == "app"][::-1]
     for c in order:
@@ -773,11 +830,11 @@ def do_down(rd, st, skip=None):
     run = rd / RUN
     for c in comps:
         (run / (f"app-{c['name']}.pid" if c["kind"] == "app" else f"{c['name']}.pid")).unlink(missing_ok=True)
-    for n in ("state.json", "token"):
-        (run / n).unlink(missing_ok=True)
-    if funnel_failed:
-        eprint("Funnel may still be on. Run: tailscale funnel status")
+    if funnel_failed:  # keep a state with the funnel flag, so that the next down, up or watchdog tries again
+        save_state(rd, dict(st, components=[], complete=False))
+        eprint("Funnel may still be on. Run: review.py down to try again, or: tailscale funnel status")
         return 5
+    (run / "state.json").unlink(missing_ok=True)
     return 0
 
 
@@ -790,7 +847,6 @@ def cmd_down(rd):
         if not st:
             for p in (rd / RUN).glob("*.pid"):
                 p.unlink(missing_ok=True)
-            (rd / RUN / "token").unlink(missing_ok=True)
             eprint("Nothing is running.")
             return 0
         return do_down(rd, st)
@@ -811,16 +867,19 @@ def cmd_watchdog(rd):
             break
         time.sleep(min(left, 5))
     print("expired: running down", flush=True)
-    for _ in range(10):
+    for _ in range(WATCHDOG_RETRIES):
         try:
             with lock(rd):
                 st = read_state(rd)
-                if st:
-                    do_down(rd, st, skip="watchdog")
-                return 0
+                code = do_down(rd, st, skip="watchdog") if st else 0
         except Stop:
-            time.sleep(1)
-    return 1
+            code = 1
+        if code == 0:
+            return 0
+        print(f"down failed (exit {code}). Funnel may still be on. Trying again in {WATCHDOG_RETRY_SECONDS} s", flush=True)
+        time.sleep(WATCHDOG_RETRY_SECONDS)
+    print("down failed. Run: review.py down", flush=True)
+    return 5
 
 
 # ---------------------------------------------------------------- status, logs, link
@@ -978,7 +1037,7 @@ def main(argv=None):
             st = need_state(rd)
             tok = read_token(rd)
             if not tok:
-                die(6, "No token file. Run: review.py down, then review.py up")
+                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN")
             print(share_link(st, tok))
             return 0
         if a.cmd == "preflight":
@@ -993,12 +1052,12 @@ def main(argv=None):
             return 1 if any(r["status"] == "FAIL" for r in rows) else 0
         cfg = load_config(rd)
         if a.cmd == "up":
-            return cmd_up(rd, cfg, cfg["funnel"]["enabled"] if a.funnel is None else a.funnel, a.skip_preflight)
+            return cmd_up(rd, cfg, cfg["funnel"]["enabled"] if a.funnel is None else a.funnel, a.skip_preflight, a.funnel)
         if a.cmd == "verify":
             st = need_state(rd)
             tok = read_token(rd)
             if not tok:
-                die(6, "No review token. Run: review.py up")
+                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN")
             sys.path.insert(0, str(HERE))
             import review_verify
             shots = Path(a.screenshots_dir) if a.screenshots_dir else rd / RUN / "verify"

@@ -332,7 +332,7 @@ def main():
         d = review(lambda c: c.update(appVersion={"command": ["python3", "ver.py"]}), {"ver.py": ver})
         p = started(d)
         assert p.get("/__review/meta").json()["version"] == "v1"
-        assert p.get("/__review/meta").json()["version"] == "v1"  # cached for 30 seconds: the script ran once
+        assert p.get("/__review/meta").json()["version"] == "v1"  # cached for 10 seconds: the script ran once
         assert (d / "count.txt").read_text() == "1" and (d / "seen_token.txt").read_text() == "no"
         d2 = review(lambda c: c.update(appVersion={"command": "python3 ver.py"}), {"ver.py": ver})  # a string is split with shlex, not run in a shell
         assert started(d2).get("/__review/meta").json()["version"] == "v1"
@@ -792,6 +792,127 @@ def main():
         r = subprocess.run([sys.executable, str(d / "review-proxy.py"), "--config", str(review() / "review.json"), "--port", str(free_port())],
                            capture_output=True, text=True, timeout=20, env=BASE_ENV)
         assert r.returncode != 0 and "review-frame.html" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+    # ---------- hardening after review ----------
+    @check("hardening: a {param} never matches a dot segment, so allowWrite and mocks cannot be escaped with .. or %2e%2e")
+    def _():
+        s = stub()
+        allow = [{"method": "POST", "path": "/api/items/{id}"}, {"method": "POST", "path": "/api/items/{id}/like"}]
+        p = started(review(combine(to_stub(s.url), lambda c: c.update(allowWrite=allow, mocks=[{"path": "/api/m/{id}", "json": {"mock": 1}}]))))
+        assert p.post_json("/api/items/5", {}).status == 200
+        n = len(s.hits)
+        for path in ("/api/items/..", "/api/items/%2e%2e", "/api/items/%2E%2E", "/api/items/.", "/api/items/..%2flike", "/api/items/%2e%2e/like", "/api/items/../like"):
+            r = p.post_json(path, {})
+            assert r.status == 403, (path, r.status)
+        assert len(s.hits) == n, s.hits[n:]
+        assert p.get("/api/m/7").json() == {"mock": 1} and p.get("/api/m/%2e%2e").status == 200 and p.get("/api/m/%2e%2e").json() != {"mock": 1}
+
+    @check("hardening: a WebSocket upgrade that the app does not answer with 101 is a normal response and no byte tunnel")
+    def _():
+        s = stub()
+        p = started(review(to_stub(s.url)), "--no-read-only")
+        c = socket.create_connection(("127.0.0.1", p.port), timeout=6)
+        try:
+            c.sendall((f"GET /api/x HTTP/1.1\r\nHost: x\r\nCookie: {p.cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            first = c.recv(65536)
+            assert first.startswith(b"HTTP/1.1 200"), first[:60]
+            try:
+                c.sendall(f"DELETE /api/orders/1 HTTP/1.1\r\nHost: x\r\nCookie: {p.cookie}\r\nContent-Length: 0\r\n\r\n".encode())
+                c.recv(65536)
+            except OSError:
+                pass
+        finally:
+            c.close()
+        time.sleep(0.3)
+        assert [h for h in s.hits if h[0] == "DELETE"] == [], s.hits
+
+    @check("hardening: an open WebSocket tunnel is closed at expiry")
+    def _():
+        up = socket.socket()
+        up.bind(("127.0.0.1", 0))
+        up.listen(5)
+        cleanups.append(up.close)
+
+        def serve():
+            while True:
+                try:
+                    conn, _a = up.accept()
+                except OSError:
+                    return
+                conn.recv(65536)
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                while True:
+                    d = conn.recv(65536)
+                    if not d:
+                        break
+                    conn.sendall(d)
+        threading.Thread(target=serve, daemon=True).start()
+        t0 = time.time()
+        p = started(review(to_stub(f"http://127.0.0.1:{up.getsockname()[1]}")), "--expires-at", datetime.fromtimestamp(t0 + 4, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        c = socket.create_connection(("127.0.0.1", p.port), timeout=12)
+        try:
+            c.sendall((f"GET /ws HTTP/1.1\r\nHost: x\r\nCookie: {p.cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            assert c.recv(65536).startswith(b"HTTP/1.1 101")
+            c.sendall(b"before")
+            assert c.recv(100) == b"before"
+            time.sleep(max(0, t0 + 5.5 - time.time()))
+            got = b"x"
+            try:
+                c.sendall(b"after")
+                got = c.recv(100)
+            except OSError:
+                got = b""
+            assert got == b"", got  # closed, no echo
+        finally:
+            c.close()
+
+    @check("hardening: read-only drops X-HTTP-Method-Override style headers and the _method parameter, and no mode forwards the headers")
+    def _():
+        seen = []
+        s = stub(lambda h, n: (seen.append(h.headers.get("X-HTTP-Method-Override")), (200, "text/plain", b"ok"))[1])
+        p = started(review(to_stub(s.url)))
+        for h in ({"X-HTTP-Method-Override": "DELETE"}, {"X-HTTP-Method": "DELETE"}, {"X-Method-Override": "PUT"}):
+            r = p.get("/api/items/1", headers=h)
+            assert r.status == 403 and r.body == b'{"detail":"read-only review"}' and r.headers["x-review-read-only"] == "1", (h, r.status)
+        for path in ("/api/items/1?_method=DELETE", "/api/items/1?a=1&_METHOD=put"):
+            assert p.get(path).status == 403, path
+        assert s.hits == [] and p.get("/api/items/1").status == 200
+        p2 = started(review(to_stub(s.url)), "--no-read-only")
+        assert p2.get("/api/items/1", headers={"X-HTTP-Method-Override": "DELETE"}).status == 200
+        assert seen == [None, None], seen  # the plain GET and the override GET: the header never reached the app
+
+    @check("hardening: env files named in proxy.envFile and apps[].envFile are never served, even without a leading dot")
+    def _():
+        d = review(lambda c: (c["proxy"].update(envFile="review.env"), c["apps"][0].update(envFile="conf/app.env")),
+                   {"review.env": "DB_PASSWORD=hunter2\n", "conf/app.env": "X_KEY=abc\n", "plain.txt": "visible"})
+        p = started(d)
+        for path in ("/__review/review.env", "/__review/conf/app.env", "/__review/conf/../review.env"):
+            r = p.get(path)
+            assert r.status == 404 and "hunter2" not in r.text, (path, r.status)
+        assert p.get("/__review/plain.txt").status == 200
+
+    @check("hardening: reset and appVersion commands do not inherit the login secrets, and a failing version command is logged")
+    def _():
+        probe = "import os\nopen('env_seen.txt', 'w').write(','.join(k for k in ('FIXTURE_PASS', 'FIXTURE_USER', 'REVIEW_TOKEN', 'PATH') if k in os.environ))\nprint('v1')\n"
+        d = review(lambda c: c.update(appVersion={"command": ["python3", "probe.py"]}), {"probe.py": probe})
+        p = started(d)
+        assert p.get("/__review/meta").json()["version"] == "v1"
+        assert (d / "env_seen.txt").read_text() == "PATH"
+        d = review(lambda c: c.update(appVersion={"command": ["python3", "nothing-here.py"]}), {})
+        p = started(d)
+        assert p.get("/__review/meta").json()["version"] is None
+        assert "appVersion command failed" in p.err.read_text() and "nothing-here" not in p.err.read_text()
+
+    @check("hardening: --check reports a bad config and exits, and prints ok for a good one")
+    def _():
+        d = review()
+        r = run_proxy(["--config", str(d / "review.json"), "--check"])
+        assert r.returncode == 0 and r.stdout.strip() == "ok", (r.returncode, r.stdout, r.stderr)
+        d = review(lambda c: c.update(mocks=[{"path": "/x/{a}", "by": "zz", "table": {}, "json": 1}]))
+        r = run_proxy(["--config", str(d / "review.json"), "--check"])
+        assert r.returncode != 0 and "by must name" in r.stderr and r.stdout == "", (r.returncode, r.stdout, r.stderr)
 
     # ---------- flags, precedence, legacy ----------
     @check("flags: config port, --port, --route, --comments-file, --public-host, --review-dir and --idle-timeout win over the config")

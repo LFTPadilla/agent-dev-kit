@@ -113,6 +113,8 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 .cmt-toast{position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:2147483400;max-width:calc(100vw - 16px);padding:10px 14px;border-radius:8px;background:#18181b;color:#fff;font:14px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);opacity:0;visibility:hidden;pointer-events:none}
 .cmt-toast.cmt-show{opacity:1;visibility:visible}
 html.cmt-vp-tablet,html.cmt-vp-mobile,html.cmt-vp-tablet body,html.cmt-vp-mobile body{background:#e4e4e7}
+html.cmt-vp-tablet,html.cmt-vp-mobile{height:auto;overflow:auto}
+html.cmt-vp-tablet body,html.cmt-vp-mobile body{height:auto;min-height:100vh;overflow:visible}
 html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px #d4d4d8}
 @media (max-width:600px){.cmt-panel{width:100%}.cmt-wide{display:none}}
 </style>
@@ -144,7 +146,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     return { id: c.id, n: Number.isInteger(c.n) && c.n > 0 ? c.n : 0, screen: str(c.screen || 'main', 64), version: str(c.version || 'v1', 20), path: str(c.path, LIM.path),
       fx: num(c.fx), fy: num(c.fy), pageX: num(c.pageX), pageY: num(c.pageY), where: str(c.where, LIM.where),
       text: str(c.text, LIM.text), author: str(c.author || 'anonymous', LIM.author), createdAt: date(c.createdAt), resolved: !!c.resolved,
-      appVersion: str(c.appVersion, 40),   // version of the app under review (frame mode). Empty in static mockups
+      ...(c.appVersion ? { appVersion: str(c.appVersion, 40) } : {}),   // version of the app under review. Only frame mode sets it
       replies: (Array.isArray(c.replies) ? c.replies : []).map(cleanReply).filter(Boolean) };
   }
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -556,7 +558,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   function applyViewport() {
     const v = curViewport(), size = VIEWPORTS[v];
     for (const n of Object.keys(VIEWPORTS)) document.documentElement.classList.toggle('cmt-vp-' + n, n === v);
-    frameEl.style.cssText = size ? 'flex:0 1 ' + size[1] + 'px;width:' + size[0] + 'px;max-width:100%;align-self:center' : '';
+    frameEl.style.cssText = size ? 'flex:none;height:' + size[1] + 'px;width:' + size[0] + 'px;max-width:100%;align-self:center' : '';
   }
   function setViewport(n) {
     if (!Object.prototype.hasOwnProperty.call(VIEWPORTS, n)) return;
@@ -622,11 +624,15 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   function composer(draft) {
     const ta = h('textarea', { rows: 3, placeholder: 'Write a comment', 'aria-label': 'Comment', maxLength: LIM.text });
     const nm = prefs.name ? null : h('input', { type: 'text', placeholder: 'Your name', maxLength: LIM.author, 'aria-label': 'Your name' });
-    const save = () => {
+    let saving = false;
+    const save = async () => {
+      if (saving) return;
       const text = ta.value.trim();
       if (nm && !nm.value.trim()) return nm.focus();
       if (!text) return ta.focus();
       if (nm) { prefs.name = nm.value.trim(); nameIn.value = prefs.name; write(PKEY, prefs); }
+      saving = true;
+      if (FRAME) await loadMeta();   // the app may have a new version since the last refresh. Stamp the comment with the current one
       const c = clean(Object.assign({ id: newId(), text, author: prefs.name, screen, version: VERSION, appVersion: metaVer(), replies: [] }, draft));
       closePop();
       run({ t: 'add', c });

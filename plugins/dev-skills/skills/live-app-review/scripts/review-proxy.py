@@ -56,7 +56,8 @@ COOKIE = "review_session"
 COOKIE_AGE = 7 * 24 * 3600
 SESSION_TTL = 600
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers", "transfer-encoding", "upgrade"}
-DROP_IN = HOP | {"host", "content-length", "expect", "forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip"}
+OVERRIDE = {"x-http-method-override", "x-http-method", "x-method-override"}  # an app could turn a GET into a DELETE with these
+DROP_IN = HOP | OVERRIDE | {"host", "content-length", "expect", "forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip"}
 DROP_OUT = HOP | {"server", "date", "referrer-policy", "x-robots-tag"}
 
 # ---- Comments store: same limits and rules as assets/worker/worker.js ----
@@ -483,7 +484,7 @@ class Pattern:
         out = {}
         for (name, lit), seg in zip(self.parts, segs):
             if name is not None:
-                if not seg:
+                if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\0" in seg:  # the proxy forwards the raw path, so a dot segment could reach another route
                     return None
                 out[name] = seg
             elif lit != seg:
@@ -561,8 +562,11 @@ def run_group(argv, cwd, env, timeout, out):
         return None, b""
 
 
+SECRET_ENV = {"REVIEW_TOKEN"}  # variables that reset and appVersion commands must not inherit: the token and the login secrets (set in main)
+
+
 def child_env():
-    return {k: v for k, v in os.environ.items() if k != "REVIEW_TOKEN"}
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
 
 
 class AppVersion:
@@ -585,7 +589,7 @@ class AppVersion:
             sys.exit(f"{label}: appVersion must be a string or an object with a command (an argv list, or a string)")
         self.argv = argv
 
-    def get(self):  # the first stdout line, checked and cached for 30 seconds. None on any failure
+    def get(self):  # the first stdout line, checked and cached for 10 seconds. None on any failure
         if self.literal or not self.argv:
             return self.literal
         with self.lock:
@@ -599,8 +603,19 @@ class AppVersion:
                     value = line
             except OSError:
                 pass
-            self.cache = (time.monotonic() + 30, value)
+            if value is None:
+                print("review-proxy: the appVersion command failed or printed no valid version", file=sys.stderr)
+            self.cache = (time.monotonic() + 10, value)
             return value
+
+
+def login_vars(sess):  # names of the $VARIABLES in session.login.fields
+    lg = sess.get("login") if isinstance(sess, dict) else None
+    fields = lg.get("fields") if isinstance(lg, dict) else None
+    names = set()
+    for v in (fields.values() if isinstance(fields, dict) else []):
+        names |= set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", v)) if isinstance(v, str) else set()
+    return names
 
 
 def parse_time(v, label):  # ISO 8601 with Z or an offset. No zone means UTC. Returns epoch seconds
@@ -692,6 +707,8 @@ class Config:
         self.session = raw.get("session")
         if self.session is not None and not isinstance(self.session, dict):
             bad("session must be an object")
+        envs = [pr.get("envFile")] + [a.get("envFile") for a in raw.get("apps", []) if isinstance(a, dict)]
+        self.env_files = {(self.dir / f).resolve() for f in envs if isinstance(f, str) and f}  # the static handler must never serve these
         ro = raw.get("readOnly", True)
         if not isinstance(ro, bool):
             bad("readOnly must be true or false")
@@ -774,13 +791,20 @@ def frame_fix(name, v):  # let the wrapper page frame the app: X-Frame-Options D
     return "SAMEORIGIN" if name.lower() == "x-frame-options" and v.strip().upper() == "DENY" else v
 
 
-def relay(a, b):  # copy bytes both ways until one side closes. Used for WebSocket
+def relay(a, b, expires_at=None):  # copy bytes both ways until one side closes or the review ends. Used for WebSocket
     socks = [a, b]
+    idle = 0
     try:
         while True:
-            ready, _, _ = select.select(socks, [], [], 600)
-            if not ready:
+            ready, _, _ = select.select(socks, [], [], 5)
+            if expires_at is not None and time.time() >= expires_at:
                 return
+            if not ready:
+                idle += 5
+                if idle >= 600:
+                    return
+                continue
+            idle = 0
             for s in ready:
                 data = s.recv(65536)
                 if not data:
@@ -922,7 +946,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if hit is not None:  # a mock beats the read-only check and the routes. The app never sees the request
             self.skip_body()
             return self.reply_json(hit[0], hit[1])
-        if srv.read_only and self.command in WRITE and not any(m == self.command and pat.match(segs) is not None for m, pat in srv.allow_write):
+        override = any(k.lower() in OVERRIDE for k in self.headers) or any(k.lower() == "_method" for k, _ in urllib.parse.parse_qsl(query, keep_blank_values=True))
+        if srv.read_only and (override or (self.command in WRITE and not any(m == self.command and pat.match(segs) is not None for m, pat in srv.allow_write))):
             self.skip_body()
             return self.reply(403, b'{"detail":"read-only review"}', "application/json; charset=utf-8", [("X-Review-Read-Only", "1")])
         return self.forward(path)
@@ -1128,7 +1153,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         clean = lambda v: re.sub(r"[\r\n]+", " ", v)
         lines = [f"{self.command} {self.path} HTTP/1.1", f"Host: {up.netloc}"]
         for k, v in self.headers.items():
-            if k.lower() in ("host", "cookie", "forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"):
+            if k.lower() in OVERRIDE or k.lower() in ("host", "cookie", "forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"):
                 continue
             lines.append(f"{k}: {clean(v)}")
         cookie = "; ".join(p.strip() for line in self.headers.get_all("Cookie") or [] for p in line.split(";") if p.strip().split("=", 1)[0] != COOKIE)
@@ -1140,9 +1165,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return self.paused(False)
         try:
-            s.settimeout(None)
             s.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1", "replace"))
-            relay(self.connection, s)
+            head = b""  # read the answer first. Only an HTTP 101 may open the byte tunnel. Any other answer is a normal HTTP response, so a keep-alive socket cannot carry more requests
+            try:
+                while b"\r\n\r\n" not in head and len(head) < 65536:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    head += data
+            except OSError:
+                pass
+            parts = head.split(b" ", 2)
+            code = parts[1] if head.startswith(b"HTTP/1.") and len(parts) > 2 else b""
+            if code != b"101":
+                return self.reply(int(code), b"") if code.isdigit() and 100 <= int(code) <= 599 else self.paused(False)
+            s.settimeout(None)
+            self.connection.sendall(head)
+            relay(self.connection, s, self.server.expires_at)
         except OSError:
             pass
         finally:
@@ -1161,12 +1200,18 @@ def main(argv=None):
     ap.add_argument("--public-host", help="public host name for the share link, for example my-pc.tail1234.ts.net")
     ap.add_argument("--expires-at", metavar="ISO", help="end of the review, ISO 8601. After it every request gets 410")
     ap.add_argument("--read-only", action=argparse.BooleanOptionalAction, help="block POST, PUT, PATCH and DELETE to the app (default: the config, else on with --config, else off)")
+    ap.add_argument("--check", action="store_true", help="read and check the config, print ok and exit. Nothing starts")
     ap.add_argument("--upstream-timeout", type=float, metavar="SECONDS", help="connect and read timeout toward the app (default: the config, else 60 with --config, else 120)")
     a = ap.parse_args(argv)
     if not a.config and not a.review_dir:
         ap.error("--review-dir is required without --config")
 
     cfg = Config(a.config) if a.config else None
+    if a.check:
+        if not cfg:
+            ap.error("--check needs --config")
+        print("ok")
+        return
     review_dir = Path(a.review_dir).resolve() if a.review_dir else cfg.dir
     if not review_dir.is_dir():
         sys.exit(f"--review-dir is not a folder: {a.review_dir}")
@@ -1177,6 +1222,7 @@ def main(argv=None):
         except (OSError, ValueError) as e:
             sys.exit(f"--session-config: {e}")
         session = Session(raw, router)  # fails fast on missing env vars
+        SECRET_ENV.update(login_vars(raw))
     else:
         session = Session(cfg.session, router, f"{cfg.label} session") if cfg and cfg.session else None
     if a.comments_file:
@@ -1210,7 +1256,8 @@ def main(argv=None):
     srv.app_version = cfg.app_version if cfg else AppVersion(None, review_dir, "")
     srv.reset_cfg, srv.reset_lock, srv.reset_last, srv.reset_busy = cfg.reset if cfg else None, threading.Lock(), None, False
     srv.wrapper = cfg.wrapper() if cfg else None
-    srv.hidden = {comments} | ({cfg.path} if cfg else set()) | ({cfg.mocks_file} if cfg and cfg.mocks_file else set())
+    srv.hidden = {comments} | ({cfg.path} if cfg else set()) | ({cfg.mocks_file} if cfg and cfg.mocks_file else set()) | (cfg.env_files if cfg else set())
+    SECRET_ENV.update(login_vars(cfg.session if cfg else None))
     if a.expires_at:
         srv.expires_at = parse_time(a.expires_at, "--expires-at")
     else:

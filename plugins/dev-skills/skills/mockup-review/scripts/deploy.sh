@@ -19,7 +19,7 @@ dir="${1:-}"; name="${2:-}"; temporary=0
 [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "worker name must be lowercase letters, digits and dashes"
 [[ -f "$dir/index.html" ]] || die "$dir/index.html not found"
 
-build="${BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/prototype-review.XXXXXX")}"
+build="${BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/mockup-review.XXXXXX")}"
 mkdir -p "$build/public"
 if git -C "$build" rev-parse --is-inside-work-tree >/dev/null 2>&1; then die "BUILD_DIR is inside a git repo: $build"; fi
 cp "$dir/index.html" "$build/public/index.html"

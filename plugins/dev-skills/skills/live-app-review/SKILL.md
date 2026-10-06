@@ -100,7 +100,7 @@ Relative paths in `review.json` resolve against the review folder. `review.py` r
 }
 ```
 
-The file `tests/fixtures/review.json` is the full reference. It uses every key.
+The file `tests/fixtures/review.json` is the full reference. It uses every key except `expiresAt`, because `expiresAt` and `ttl` exclude each other.
 
 | Key | Meaning |
 |---|---|
@@ -108,7 +108,7 @@ The file `tests/fixtures/review.json` is the full reference. It uses every key.
 | `publicHost` | Public host name. When `null` and Funnel is on, `review.py` reads it from `tailscale status --json` |
 | `funnel` | `enabled` and `port` (443, 8443, or 10000). `up --funnel` and `up --no-funnel` override `enabled` |
 | `proxy` | `port`, `idleTimeout`, `upstreamTimeoutSeconds`, `commentsFile`, `envFile`. The proxy binds `127.0.0.1` only |
-| `apps` | One item per app. An item without `command` is external. `review.py` does not start or stop it |
+| `apps` | One item per app. An item without `command` is external. `review.py` does not start or stop it. The names `proxy`, `watchdog`, and `funnel` are reserved |
 | `routes` | Path prefix to an app name or to `http://127.0.0.1:<port>`. The key `/` is required |
 | `session` | Auto-login. Every login field is a `$VARIABLE` name (see "Keep credentials in a 0600 env file") |
 | `readOnly`, `allowWrite` | Write rules. See "Read-only" |
@@ -129,6 +129,9 @@ No command runs through a shell.
 4. Every value in `session.login.fields` must be a `$VARIABLE` name. A literal value is a security refusal.
 5. `apps[].env` is for non-secret values only. A key that looks like a secret (pass, secret, token, key, credential, auth) is a security refusal.
 6. Keep the env file out of git.
+7. The proxy never serves a file that `proxy.envFile` or `apps[].envFile` names. Use a leading dot in the name (`.review.env`) anyway.
+8. A command is public in `ps`. Put no secret in `command`, `reset.command`, or `appVersion.command`. `review.py` warns about an argument like `--password=...`.
+9. The reset and `appVersion` commands do not inherit the `$VARIABLE` values of `session.login.fields`.
 
 ### 4. Run it
 
@@ -158,10 +161,18 @@ Exit codes: 0 success, 1 a check failed, 2 usage or invalid config, 3 security r
 `review.py` starts every component with `start_new_session`. Each component leads its own session, so it survives the agent shell.
 Runtime files live in `<review>/.review/`. The folder has mode 0700 and a `.gitignore` with `*`.
 
+`up` also does these things:
+
+1. Preflight runs the proxy in check mode (`review-proxy.py --config review.json --check`). It finds every config error that the proxy would find, before an app starts.
+2. `up` marks the state complete only when every component runs. A state without that mark is stale (an `up` that was killed). The next `up` stops what is left and starts again. SIGTERM and SIGHUP roll back like Ctrl-C.
+3. `up --funnel` or `up --no-funnel` on a review that runs with the other Funnel setting exits 1. Run `down` first.
+4. When `tailscale funnel off` fails, `down` exits 5 and keeps `state.json` with the Funnel flag and no components. Fix Tailscale and run `down` again. A new `up` refuses to start until Funnel is off.
+5. `down` also stops the children of an app whose leader process died first.
+
 ### 5. The share link and the token
 
-1. `review.py up` writes the token to `.review/token` (mode 0600). It prints the share link once. `verify` and `link` read the token from that file.
-2. No log, `state.json`, or message holds the token. `down` deletes the token file.
+1. `review.py up` prints the share link once. No file holds the token. The proxy keeps it in its environment. On Linux, `link` and `verify` read it from there. On other systems set `REVIEW_TOKEN`. `REVIEW_TOKEN` wins when it is set.
+2. No log, `state.json`, or message holds the token.
 3. Treat the link as a password. Whoever holds it gets the rights of the auto-login account.
 4. Every `up` makes a new token. A new token makes every old link and cookie invalid.
 
@@ -172,10 +183,10 @@ Runtime files live in `<review>/.review/`. The folder has mode 0700 and a `.giti
 A mock is an answer that the proxy gives itself. The app is not called. A mock beats routes and the read-only check.
 
 1. A rule has `method` (default `GET`, or `*`), `path`, and `json` or `table`. It can have `status` (default 200).
-2. A `path` segment `{name}` matches exactly one segment. Other segments are literal.
+2. A `path` segment `{name}` matches exactly one segment. It never matches `.`, `..`, or a value with a slash, also when the value is percent-encoded. Other segments are literal.
 3. With `by` and `table`, the value of the named segment picks an entry. A miss gives the rule's own `status` and `json`.
 4. The most specific rule wins: more literal segments, then more literal characters, then an exact method, then the earlier rule.
-5. `mocksFile` names a JSON file with a rule array. Inline rules come first.
+5. `mocksFile` names a JSON file with a rule array. The proxy reads no file named `mocks.json` on its own. Inline rules come first.
 6. A mock never matches a path under `/__review`.
 
 ### Read-only
@@ -184,14 +195,17 @@ A mock is an answer that the proxy gives itself. The app is not called. A mock b
 2. `allowWrite` lists `{method, path}` pairs that pass. The path uses the same pattern syntax as mocks.
 3. The auto-login call and the `/__review/` routes are never blocked. GET, HEAD, OPTIONS, and WebSocket upgrades are never blocked.
 4. The layer shows a toast in the wrapper when a request gets that 403: `Read-only review: this change was not sent to the app.`
-5. Set `"readOnly": false` only when the app holds sample data and the reviewers must write.
+5. A request with the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or with a `_method` query parameter, gets the same 403. The proxy never forwards those headers.
+6. The proxy checks the HTTP method only. It cannot check a message inside a WebSocket. Do not enable writes over WebSocket in the app for a review.
+7. Set `"readOnly": false` only when the app holds sample data and the reviewers must write.
 
 ### Expiry
 
 1. Set `ttl` (for example `7d` or `36h`) or `expiresAt` (ISO 8601). `ttl` counts from the moment of `review.py up`.
 2. After that time, the proxy answers every request with 410 and the page "This review has ended".
-3. A watchdog runs the `down` logic at the expiry time. It stops the proxy and turns Funnel off. A reviewer then sees a connection error, not the 410 page.
-4. `status` shows the time left.
+3. A watchdog runs the `down` logic at the expiry time. It stops the proxy and turns Funnel off. A reviewer then sees a connection error, not the 410 page. The 410 page shows only when the watchdog is late or has failed. This is by design: the review must end at the expiry time.
+4. When `tailscale funnel off` fails, the watchdog tries again 6 times, 5 seconds apart. It keeps `state.json` with the Funnel flag. Run `review.py down` to finish the job.
+5. `status` shows the time left.
 
 ### Paused page
 
@@ -215,7 +229,7 @@ A browser gets the page "Review paused, try again later". Other clients get JSON
 1. Set `reset.command` (an argv list). The wrapper then shows a "Reset demo data" button.
 2. The button asks first. The command runs once for the whole proxy, at most once every 30 seconds.
 3. **Reset is visible to every reviewer.** It puts the shared app data back to its start state. Comments stay. Tell all reviewers before you use it.
-4. The command runs without a shell, with the proxy environment minus `REVIEW_TOKEN`. Its output goes to `.review/reset.log`.
+4. The command runs without a shell, with the proxy environment minus `REVIEW_TOKEN` and the `$VARIABLE` values of `session.login.fields`. Its output goes to `.review/reset.log`.
 5. Request data never reaches the command.
 
 ### Viewport selector
@@ -238,7 +252,7 @@ The toolbar has Desktop, Tablet (834 by 1112), and Mobile (390 by 844) buttons. 
 3. The proxy adds `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex` to every response.
 4. The proxy sends traffic only to the `routes` upstreams. It refuses absolute-URL request lines and `CONNECT`.
 5. The proxy rewrites `X-Frame-Options: DENY` to `SAMEORIGIN`. It changes no other header value.
-6. The proxy tunnels WebSocket upgrades after the token check.
+6. The proxy tunnels a WebSocket upgrade after the token check, and only when the app answers HTTP 101. Any other answer is a normal response and closes the connection. An open tunnel closes at the expiry time.
 7. The proxy does not log request lines, cookies, tokens, or credentials.
 8. The proxy closes a connection that sends nothing for 30 seconds. Change this with `proxy.idleTimeout`.
 
@@ -287,7 +301,9 @@ Pin numbers are stable. The proxy sets the number when it stores a comment. A nu
 | `up` exits 4 | An app or the proxy was not healthy. `review.py` prints the last log lines. Run `review.py logs <name>` |
 | `up` exits 3 | An env file has group or world permissions, or a secret is in `review.json`. Run `chmod 600 <file>`. Move the value to the env file |
 | `up` exits 2 | `review.json` is invalid. The message names the key |
-| Reviewer sees "This review has ended" | The expiry time passed. Run `down`, set a new `ttl`, and run `up` again for a new link |
+| Reviewer sees "This review has ended" | The expiry time passed and the proxy still runs (the watchdog is late or failed). Run `down`, set a new `ttl`, and run `up` again for a new link |
+| Reviewer sees a connection error after the expiry time | The watchdog stopped the proxy and turned Funnel off. This is expected. Set a new `ttl` and run `up` again for a new link |
+| `down` exits 5 and says `Funnel may still be on` | `tailscale funnel off` failed. Run `tailscale funnel status`, fix the cause, and run `review.py down` again |
 | Reviewer sees "Review paused" | An app is down. Run `review.py status` and `review.py logs <name>` |
 | No read-only toast, but the write fails | The app saved `window.fetch` before the layer wrapped it. The 403 still reaches the app. Check the app's error message |
 | Banner "This app runs on another origin" | The iframe `src` is on another host. Use paths in `frame.screens` |

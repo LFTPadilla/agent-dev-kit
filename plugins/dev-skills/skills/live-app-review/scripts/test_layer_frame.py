@@ -337,8 +337,7 @@ def run_all(browser):
         assert page.evaluate("() => window.cmt.viewport()") == "mobile" and pref(page, "viewport") == "mobile"
         page.click('[data-vp="tablet"]')
         r = frame_rect(page)
-        avail = page.evaluate("() => Math.round(document.body.getBoundingClientRect().height - document.getElementById('cmt-frame').getBoundingClientRect().top)")
-        assert r["w"] == 834 and r["h"] == min(1112, avail) and r["h"] < 1112, (r, avail)   # 1100 px window: the height shrinks
+        assert (r["w"], r["h"]) == (834, 1112), r   # a 1100 px window: the preset height holds and the page scrolls
         page.set_viewport_size({"width": 1440, "height": 1400})
         page.wait_for_timeout(200)
         r = frame_rect(page)
@@ -422,6 +421,29 @@ def run_all(browser):
                 assert body["appVersion"] == "new2222"
             ctx.close()
             s2.close()
+
+    @check("L11: a comment saved right after a deploy carries the new version, not the one from the last refresh")
+    def _():
+        s2 = Stub()
+        s2.meta["version"] = "old1111"
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        assert page.evaluate("() => window.cmt.meta().version") == "old1111"
+        frame_of(page).locator("#home-title").click()
+        pop = page.locator(".cmt-pop")
+        expect(pop).to_be_visible(timeout=EXPECT_TIMEOUT)
+        s2.meta["version"] = "new3333"   # a deploy between the last refresh and the click on Save
+        pop.get_by_placeholder("Your name").fill("Ana")
+        pop.get_by_label("Comment").fill("Fresh problem")
+        pop.get_by_role("button", name="Save").click()
+        for _ in range(40):
+            if s2.posts:
+                break
+            page.wait_for_timeout(100)
+        assert s2.posts and s2.posts[0][1]["appVersion"] == "new3333", s2.posts
+        assert len(s2.posts) == 1
+        ctx.close()
+        s2.close()
 
     @check("L11: a stale comment shows the dashed pin, the from tag, and both actions; Still an issue asks for a name first")
     def _():
