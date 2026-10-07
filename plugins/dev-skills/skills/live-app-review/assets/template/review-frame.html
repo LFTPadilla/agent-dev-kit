@@ -7,7 +7,8 @@
 <meta name="robots" content="noindex">
 <title>App review</title>
 <!-- Review wrapper for a RUNNING app. scripts/review-proxy.py serves this file at /__review/
-     and serves the app at every other path, so the iframe and this page share one origin. -->
+     and serves the app at every other path, so the iframe and this page share one origin.
+     The comment layer is not in this file. The proxy serves it at /__review/layer.css and /__review/layer.js. -->
 <style>
 html,body{height:100%;margin:0;overflow:hidden;background:#fff}
 body{display:flex;flex-direction:column}
@@ -36,7 +37,7 @@ body{display:flex;flex-direction:column}
 // Optional auto-login. review-proxy.py logs in to the app on the server and answers {store:[{type,key,value}]}.
 // This page writes the values into its own storage, which the same-origin iframe shares. Then the layer loads the app.
 // The proxy renews its login when the app token expires. This page asks again every 4 minutes and on window focus.
-// Without --session-config the answer is 404 and nothing happens.
+// Without a session block in review.json the answer is 404 and nothing happens.
 function cmtLogin() {
   return fetch('./session', { credentials: 'same-origin', cache: 'no-store' })
     .then(function (r) { return r.ok ? r.json() : null; })

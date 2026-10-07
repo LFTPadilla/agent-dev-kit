@@ -211,7 +211,7 @@ def run(cfg, st, token, local, as_json, shots):
         mk = None
         try:
             fs = st.get("funnel") or {}
-            if not (fs.get("on") or fs.get("mode") == "external") or not host:  # an external Funnel is not ours, but it is public
+            if not fs.get("on") or not host:
                 raise ValueError("Funnel is off for this review. Use --local, or run: review.py up --funnel")
             url = os.environ.get("REVIEW_DOH_URL", DOH)
             url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"name": host, "type": "A"})

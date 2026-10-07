@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
 """Token-gated review proxy for a RUNNING web app. Python 3.9+, standard library only.
 
-Usage:
-  REVIEW_TOKEN=<optional> review-proxy.py --config review.json [--port N] [--expires-at ISO] [--read-only | --no-read-only]
-  REVIEW_TOKEN=<optional> review-proxy.py --port 8787 --review-dir DIR \\
-      --route /=http://127.0.0.1:3000 --route /api=http://127.0.0.1:8000 \\
-      [--session-config FILE] [--comments-file FILE] [--public-host HOST]
+Usage: REVIEW_TOKEN=<optional> review-proxy.py --config review.json [--port N] [--public-host HOST] [--expires-at ISO] [--check]
 
-With --config, the review folder is the folder of review.json. The proxy renders the wrapper page from
-assets/template/review-frame.html. Flags win over the config. Without --config, the proxy serves <review-dir>/index.html.
+review.json is the one source of settings. review_config.py checks it, the same way review.py does. The review folder is the folder of review.json.
+The proxy renders the wrapper page from assets/template/review-frame.html. The flags are runtime values that review.py computes:
+the port, the public host (an empty value turns the host of the config off), and the end time.
 
 Routes (the proxy listens on 127.0.0.1 only). The first match ends the request:
   any path, after expiry   410 page
@@ -52,7 +49,11 @@ import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 
-PREFIX = "/__review"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_config  # noqa: E402  the one validator for review.json
+
+PREFIX = review_config.PREFIX
+
 # The wrapper page loads the comment layer from these two URLs. The files are the canonical layer of the sibling skill mockup-review.
 LAYER_DIR = Path(__file__).resolve().parent.parent.parent / "mockup-review" / "assets" / "layer"
 LAYER_FILES = {"layer.css": "text/css; charset=utf-8", "layer.js": "text/javascript; charset=utf-8"}
@@ -410,11 +411,7 @@ def resolve_env(node, missing):  # strings that start with $ come from the envir
 class Session:
     """Logs in to the app on the server. The credentials stay in memory. They are never written or printed."""
 
-    def __init__(self, raw, router, label="--session-config"):  # raw: the parsed session object, from a file or from review.json
-        fields = raw.get("login", {}).get("fields") if isinstance(raw, dict) and isinstance(raw.get("login"), dict) else None
-        literal = sorted(k for k, v in fields.items() if not (isinstance(v, str) and v.startswith("$"))) if isinstance(fields, dict) else []
-        if literal:  # credentials must not sit in a file: only the field names are printed
-            sys.exit(f"{label}: every login.fields value must be a $VARIABLE name. Literal values found for: " + ", ".join(literal))
+    def __init__(self, raw, router, label):  # raw: the session object of review.json. review_config.validate has refused literal login values
         missing = []
         cfg = resolve_env(raw, missing)
         if missing:
@@ -677,137 +674,48 @@ def iso_utc(epoch):
 
 
 class Config:
-    """review.json: only the keys the proxy needs. The rest is ignored here and checked by review.py."""
+    """review.json, checked by review_config.validate (the same function that review.py uses). This class builds the runtime objects:
+    path patterns, mock rules, the app version and the reset command. Their constructors check what the shared validator cannot."""
 
     def __init__(self, path):
         self.path = Path(path).resolve()
         self.dir = self.path.parent
         label = self.label = self.path.name
-
-        def bad(msg):
-            sys.exit(f"{label}: {msg}")
-
-        def kind(v, types, what, none=False):
-            ok = (v is None and none) or (isinstance(v, types) and not isinstance(v, bool))
-            if not ok:
-                bad(f"{what} has the wrong type")
-            return v
-
-        def intr(v, lo, hi, what):
-            if not (isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi):
-                bad(f"{what} must be an integer from {lo} to {hi}")
-            return v
-
-        def pos(v, what):
-            if not (isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0):
-                bad(f"{what} must be a number greater than 0")
-            return float(v)
-
-        def string(v, what, lo, hi):
-            if not isinstance(v, str) or not lo <= len(v) <= hi:
-                bad(f"{what} must be a string of {lo} to {hi} characters")
-            return v
-
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             sys.exit(f"--config: {e}")
-        if not isinstance(raw, dict):
-            bad("expected a JSON object")
-        if not isinstance(raw.get("project"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", raw["project"]):
-            bad("project is required: lowercase letters, digits and -, up to 64 characters")
-        self.project = raw["project"]
-        self.title = string(raw.get("title", self.project), "title", 1, 120)
-        self.version = string(raw.get("reviewVersion", "v1"), "reviewVersion", 1, 20)
-        self.note = string(raw.get("reviewNote", ""), "reviewNote", 0, 300)
-        ph = raw.get("publicHost")
-        if ph is not None and not (isinstance(ph, str) and re.fullmatch(r"[A-Za-z0-9.-]+", ph)):
-            bad("publicHost must be a host name or null")
-        self.public_host = ph
-        pr = kind(raw.get("proxy", {}), dict, "proxy")
-        self.port = intr(pr["port"], 1, 65535, "proxy.port") if "port" in pr else None
-        self.idle = pos(pr["idleTimeout"], "proxy.idleTimeout") if "idleTimeout" in pr else None
-        self.upstream_timeout = pos(pr["upstreamTimeoutSeconds"], "proxy.upstreamTimeoutSeconds") if "upstreamTimeoutSeconds" in pr else None
-        self.comments_file = string(pr.get("commentsFile", ".review/comments.json"), "proxy.commentsFile", 1, 500)
-        apps = {}
-        for a in kind(raw.get("apps", []), list, "apps"):
-            if not isinstance(a, dict) or not isinstance(a.get("name"), str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a["name"]):
-                bad("each app needs a name: lowercase letters, digits and -, starting with a letter")
-            if a["name"] in apps:
-                bad(f"app name {a['name']} is used twice")
-            apps[a["name"]] = intr(a.get("port"), 1, 65535, f"apps[{a['name']}].port")
-        routes = kind(raw.get("routes"), dict, "routes")
-        if not routes:
-            bad("routes is required")
-        self.routes = []
-        for prefix, target in routes.items():
-            if not prefix.startswith("/"):
-                bad(f"route {prefix!r} must start with /")
-            if not isinstance(target, str):
-                bad(f"route {prefix} must point to an app name or a URL")
-            if target in apps:
-                target = f"http://127.0.0.1:{apps[target]}"
-            elif not target.startswith("http://"):
-                bad(f"route {prefix} points to an unknown app: {target}")
-            self.routes.append(f"{prefix}={target}")
-        self.session = raw.get("session")
-        if self.session is not None and not isinstance(self.session, dict):
-            bad("session must be an object")
-        envs = [pr.get("envFile")] + [a.get("envFile") for a in raw.get("apps", []) if isinstance(a, dict)]
-        self.env_files = {(self.dir / f).resolve() for f in envs if isinstance(f, str) and f}  # the static handler must never serve these
-        ro = raw.get("readOnly", True)
-        if not isinstance(ro, bool):
-            bad("readOnly must be true or false")
-        self.read_only = ro
-        self.allow_write = []
-        for i, w in enumerate(kind(raw.get("allowWrite", []), list, "allowWrite")):
-            if not isinstance(w, dict) or not isinstance(w.get("method"), str) or w["method"].upper() not in WRITE:
-                bad(f"allowWrite[{i}].method must be one of {', '.join(WRITE)}")
-            self.allow_write.append((w["method"].upper(), Pattern(w.get("path"), f"{label}: allowWrite[{i}]")))
-        inline = kind(raw.get("mocks", []), list, "mocks")
-        mf = kind(raw.get("mocksFile"), str, "mocksFile", none=True)
-        self.mocks_file = (self.dir / mf).resolve() if mf else None
-        rules = [(r, f"{label}: mocks[{i}]") for i, r in enumerate(inline)]
+        try:
+            c = review_config.validate(raw)
+        except review_config.ConfigError as e:
+            print(f"{label}: {e}", file=sys.stderr)
+            sys.exit(e.code)  # 2 for a bad file, 3 for a security refusal, as in review.py
+        self.project, self.title, self.version, self.note = c["project"], c["title"], c["reviewVersion"], c["reviewNote"]
+        self.public_host = c["publicHost"]
+        self.port, self.idle, self.upstream_timeout, self.comments_file = (c["proxy"][k] for k in ("port", "idleTimeout", "upstreamTimeoutSeconds", "commentsFile"))
+        ports = {a["name"]: a["port"] for a in c["apps"]}
+        self.routes = [f"{prefix}={'http://127.0.0.1:%d' % ports[t] if t in ports else t}" for prefix, t in c["routes"].items()]
+        self.session = c["session"]
+        envs = [c["proxy"]["envFile"]] + [a["envFile"] for a in c["apps"]]
+        self.env_files = {(self.dir / f).resolve() for f in envs if f}  # the static handler must never serve these
+        self.read_only = c["readOnly"]
+        self.allow_write = [(w["method"], Pattern(w["path"], f"{label}: allowWrite[{i}]")) for i, w in enumerate(c["allowWrite"])]
+        rules = [(r, f"{label}: mocks[{i}]") for i, r in enumerate(c["mocks"])]
+        self.mocks_file = (self.dir / c["mocksFile"]).resolve() if c["mocksFile"] else None
         if self.mocks_file:
             try:
                 filed = json.loads(self.mocks_file.read_text(encoding="utf-8"))
             except (OSError, ValueError) as e:
-                bad(f"mocksFile: {e}")
+                sys.exit(f"{label}: mocksFile: {e}")
             if not isinstance(filed, list):
-                bad("mocksFile must hold a JSON array of rules")
-            rules += [(r, f"{mf}[{i}]") for i, r in enumerate(filed)]
+                sys.exit(f"{label}: mocksFile must hold a JSON array of rules")
+            rules += [(r, f"{c['mocksFile']}[{i}]") for i, r in enumerate(filed)]
         self.mocks = sorted((Mock(r, i, lbl) for i, (r, lbl) in enumerate(rules)), key=lambda m: m.key)
-        self.expires_at, self.ttl = raw.get("expiresAt"), raw.get("ttl")
-        if self.expires_at is not None and self.ttl is not None:
-            bad("set expiresAt or ttl, not both")
-        if self.expires_at is not None:
-            parse_time(self.expires_at, f"{label}: expiresAt")
-        if self.ttl is not None and not (isinstance(self.ttl, str) and TTL.fullmatch(self.ttl)):
-            bad("ttl must look like 7d, 36h, 90m or 30s")
-        self.app_version = AppVersion(raw.get("appVersion"), self.dir, f"{label}")
-        rs = raw.get("reset")
-        self.reset = None
-        if rs is not None:
-            cmd = rs.get("command") if isinstance(rs, dict) else None
-            if not (isinstance(cmd, list) and cmd and all(isinstance(a, str) and a for a in cmd)):
-                bad("reset.command must be an argv list with at least 1 string")
-            self.reset = {"argv": cmd, "cwd": (self.dir / string(rs.get("cwd", "."), "reset.cwd", 1, 500)).resolve(),
-                          "timeout": intr(rs.get("timeoutSeconds", 120), 1, 3600, "reset.timeoutSeconds")}
-        screens = kind(kind(raw.get("frame", {}), dict, "frame").get("screens", [{"id": "home", "title": "Home", "src": "/"}]), list, "frame.screens")
-        self.screens, ids = [], set()
-        for s in screens:
-            if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", s["id"]) or s["id"] in ids:
-                bad("each screen needs a unique id: lowercase letters, digits, _ and -, up to 32 characters")
-            ids.add(s["id"])
-            src = string(s.get("src"), f"screen {s['id']} src", 1, 500)
-            if not src.startswith("/") or src.startswith("//"):
-                bad(f"screen {s['id']} src must start with a single /")
-            out = {"id": s["id"], "title": string(s.get("title", s["id"]), f"screen {s['id']} title", 1, 40), "src": src}
-            if "note" in s:
-                out["note"] = string(s["note"], f"screen {s['id']} note", 0, 300)
-            if "highlight" in s:
-                out["highlight"] = string(s["highlight"], f"screen {s['id']} highlight", 0, 200)
-            self.screens.append(out)
+        self.expires_at, self.ttl = c["expiresAt"], c["ttl"]
+        self.app_version = AppVersion(c["appVersion"], self.dir, label)
+        rs = c["reset"]
+        self.reset = rs and {"argv": rs["command"], "cwd": (self.dir / rs.get("cwd", ".")).resolve(), "timeout": rs.get("timeoutSeconds", 120)}
+        self.screens = c["frame"]["screens"]
 
     def wrapper(self):  # the wrapper page: the template with this review's cmt-config
         tpl = Path(__file__).resolve().parent.parent / "assets" / "template" / "review-frame.html"
@@ -1012,7 +920,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             rel += "index.html"
         if sub in LAYER_FILES:
             return self.reply(200, (LAYER_DIR / sub).read_bytes(), LAYER_FILES[sub])
-        if self.server.wrapper is not None and posixpath.normpath("/" + rel.lstrip("/")) == "/index.html":  # config mode: the wrapper always comes from the template
+        if posixpath.normpath("/" + rel.lstrip("/")) == "/index.html":  # the wrapper always comes from the template
             return self.reply(200, self.server.wrapper)
         root = self.server.review_dir
         f = None
@@ -1240,80 +1148,50 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Token-gated review proxy for a running web app.")
-    ap.add_argument("--config", help="review.json. The review folder is the folder of this file. Flags win over the config")
-    ap.add_argument("--port", type=int, help="default: proxy.port from the config, else 8787")
-    ap.add_argument("--review-dir", help="folder with the wrapper page (index.html). Needed without --config. With --config it overrides the config folder")
-    ap.add_argument("--route", action="append", default=[], metavar="PREFIX=URL", help="repeatable. A default /=URL is required. Wins over the config on the same prefix")
-    ap.add_argument("--session-config", help="JSON file that describes the server-side auto-login")
-    ap.add_argument("--comments-file", help="default: <review>/.review/comments.json with --config, else <review-dir>.comments.json, next to the review folder")
-    ap.add_argument("--idle-timeout", type=float, help="seconds to wait for a client that sends nothing (default 30)")
-    ap.add_argument("--public-host", help="public host name for the share link, for example my-pc.tail1234.ts.net")
-    ap.add_argument("--expires-at", metavar="ISO", help="end of the review, ISO 8601. After it every request gets 410")
-    ap.add_argument("--read-only", action=argparse.BooleanOptionalAction, help="block POST, PUT, PATCH and DELETE to the app (default: the config, else on with --config, else off)")
+    ap = argparse.ArgumentParser(description="Token-gated review proxy for a running web app. review.json holds all settings.")
+    ap.add_argument("--config", required=True, help="review.json. The review folder is the folder of this file")
+    ap.add_argument("--port", type=int, help="runtime value from review.py. Default: proxy.port from the config")
+    ap.add_argument("--public-host", help="public host name for the share link, for example my-pc.tail1234.ts.net. An empty value turns the host of the config off")
+    ap.add_argument("--expires-at", metavar="ISO", help="end of the review, ISO 8601. It wins over expiresAt and ttl. After it every request gets 410")
     ap.add_argument("--check", action="store_true", help="read and check the config, print ok and exit. Nothing starts")
-    ap.add_argument("--upstream-timeout", type=float, metavar="SECONDS", help="connect and read timeout toward the app (default: the config, else 60 with --config, else 120)")
     a = ap.parse_args(argv)
-    if not a.config and not a.review_dir:
-        ap.error("--review-dir is required without --config")
 
-    cfg = Config(a.config) if a.config else None
+    cfg = Config(a.config)
     if a.check:
-        if not cfg:
-            ap.error("--check needs --config")
         cfg.wrapper()  # the template and the layer files must exist
         print("ok")
         return
-    review_dir = Path(a.review_dir).resolve() if a.review_dir else cfg.dir
-    if not review_dir.is_dir():
-        sys.exit(f"--review-dir is not a folder: {a.review_dir}")
-    router = Router((cfg.routes if cfg else []) + a.route)  # a later route on the same prefix wins
-    if a.session_config:
-        try:
-            raw = json.loads(Path(a.session_config).read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            sys.exit(f"--session-config: {e}")
-        session = Session(raw, router)  # fails fast on missing env vars
-        SECRET_ENV.update(login_vars(raw))
-    else:
-        session = Session(cfg.session, router, f"{cfg.label} session") if cfg and cfg.session else None
-    if a.comments_file:
-        comments = Path(a.comments_file).resolve()
-    elif cfg:
-        comments = (review_dir / cfg.comments_file).resolve()
-    else:
-        comments = review_dir.parent / (review_dir.name + ".comments.json")
-    if cfg:
-        comments.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    review_dir = cfg.dir
+    router = Router(cfg.routes)
+    session = Session(cfg.session, router, f"{cfg.label} session") if cfg.session else None
+    comments = (review_dir / cfg.comments_file).resolve()
+    comments.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     token = os.environ.get("REVIEW_TOKEN") or secrets.token_urlsafe(24)
     if not re.fullmatch(r"[A-Za-z0-9_.~-]{16,200}", token):
         sys.exit("REVIEW_TOKEN must have 16 to 200 characters from A-Z a-z 0-9 _ . ~ -")
-    host = a.public_host if a.public_host is not None else (cfg.public_host if cfg else None)  # an empty flag turns the config host off
+    host = a.public_host if a.public_host is not None else cfg.public_host  # an empty flag turns the config host off
     if host:
         host = re.sub(r"^https?://", "", host).rstrip("/")
         if not re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?", host):
             sys.exit("--public-host must be a host name")
 
-    port = a.port if a.port is not None else (cfg.port if cfg and cfg.port else 8787)
-    Handler.timeout = a.idle_timeout if a.idle_timeout is not None else (cfg.idle if cfg and cfg.idle else 30)
+    port = a.port if a.port is not None else cfg.port
+    Handler.timeout = cfg.idle
     srv = Server(("127.0.0.1", port), Handler)
     srv.token, srv.router, srv.session, srv.review_dir, srv.comments_file = token, router, session, review_dir, comments
     srv.cookie_value = hmac.new(token.encode(), b"review-session-v1", hashlib.sha256).hexdigest()
     srv.proto = "https" if host else "http"
     srv.store = Store(comments)
     srv.runtime_dir = review_dir / ".review"
-    srv.upstream_timeout = a.upstream_timeout if a.upstream_timeout is not None else (cfg.upstream_timeout if cfg and cfg.upstream_timeout else 60 if cfg else 120)
-    srv.read_only = a.read_only if a.read_only is not None else (cfg.read_only if cfg else False)
-    srv.mocks, srv.allow_write = (cfg.mocks, cfg.allow_write) if cfg else ([], [])
-    srv.app_version = cfg.app_version if cfg else AppVersion(None, review_dir, "")
-    srv.reset_cfg, srv.reset_lock, srv.reset_last, srv.reset_busy = cfg.reset if cfg else None, threading.Lock(), None, False
-    srv.wrapper = cfg.wrapper() if cfg else None
-    srv.hidden = {comments} | ({cfg.path} if cfg else set()) | ({cfg.mocks_file} if cfg and cfg.mocks_file else set()) | (cfg.env_files if cfg else set())
-    SECRET_ENV.update(login_vars(cfg.session if cfg else None))
-    if a.expires_at:
-        srv.expires_at = parse_time(a.expires_at, "--expires-at")
-    else:
-        srv.expires_at = cfg.expiry() if cfg else None
+    srv.upstream_timeout = cfg.upstream_timeout
+    srv.read_only = cfg.read_only
+    srv.mocks, srv.allow_write = cfg.mocks, cfg.allow_write
+    srv.app_version = cfg.app_version
+    srv.reset_cfg, srv.reset_lock, srv.reset_last, srv.reset_busy = cfg.reset, threading.Lock(), None, False
+    srv.wrapper = cfg.wrapper()
+    srv.hidden = {comments, cfg.path} | ({cfg.mocks_file} if cfg.mocks_file else set()) | cfg.env_files
+    SECRET_ENV.update(login_vars(cfg.session))
+    srv.expires_at = parse_time(a.expires_at, "--expires-at") if a.expires_at else cfg.expiry()
     link = f"https://{host}{PREFIX}/?t={token}" if host else f"http://127.0.0.1:{srv.server_address[1]}{PREFIX}/?t={token}"
     print(f"review-proxy: listening on 127.0.0.1:{srv.server_address[1]}, comments in {comments}", file=sys.stderr)
     print(link, flush=True)

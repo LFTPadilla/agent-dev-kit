@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP tests of review-proxy.py in config mode and in legacy mode. Python 3.9+, standard library only, no browser.
+"""HTTP tests of review-proxy.py. review.json is its only source of settings. Python 3.9+, standard library only, no browser.
 
 Run: python3 scripts/test_proxy.py
 Everything runs in a temp dir. It binds 127.0.0.1 only. It starts the real proxy and the fixture apps in tests/fixtures.
@@ -26,6 +26,8 @@ SKILL = Path(__file__).resolve().parent.parent
 PROXY = SKILL / "scripts" / "review-proxy.py"
 TEMPLATE = SKILL / "assets" / "template" / "review-frame.html"
 FIX = SKILL / "tests" / "fixtures"
+sys.path.insert(0, str(FIX))
+from stub_apps import LOGIN_PASS, LOGIN_USER, AppHandler, ApiHandler, comments_api, hreq, raw_status, serve  # noqa: E402
 JSON_CT = "application/json; charset=utf-8"
 results = []
 cleanups = []
@@ -211,22 +213,17 @@ def run_proxy(args, env=None, timeout=20):
 
 
 class Proxy:
-    def __init__(self, review_dir=None, args=(), env=None, port=True, legacy_args=None):
+    def __init__(self, review_dir, args=(), env=None, port=True, token=True):
         self.dir = review_dir
-        self.token = "rv-" + secrets.token_urlsafe(24)
+        self.token = "rv-" + secrets.token_urlsafe(24) if token else None   # token=None: the proxy makes its own, and the link holds it
         n_review[0] += 1
         self.out, self.err = TMP / f"proxy{n_review[0]}.out", TMP / f"proxy{n_review[0]}.err"
-        cmd = [sys.executable, str(PROXY)]
-        if legacy_args is None:
-            self.cfg = json.loads((review_dir / "review.json").read_text())
-            self.port = free_port() if port is True else self.cfg["proxy"]["port"]
-            cmd += ["--config", str(review_dir / "review.json")]
-        else:
-            self.cfg, self.port = None, free_port()
-            cmd += legacy_args
+        self.cfg = json.loads((review_dir / "review.json").read_text())
+        self.port = free_port() if port is True else self.cfg["proxy"]["port"]
+        cmd = [sys.executable, str(PROXY), "--config", str(review_dir / "review.json")]
         if port is True:
             cmd += ["--port", str(self.port)]
-        env_all = dict(BASE_ENV, REVIEW_TOKEN=self.token)
+        env_all = dict(BASE_ENV, **({"REVIEW_TOKEN": self.token} if self.token else {}))
         env_all.update(env or {})
         self.proc = subprocess.Popen(cmd + list(args), env=env_all, stdin=subprocess.DEVNULL, stdout=open(self.out, "w"), stderr=open(self.err, "w"),
                                      start_new_session=True)
@@ -237,6 +234,10 @@ class Proxy:
     def stop(self):
         if self.proc.poll() is None:
             kill_group(self.proc)
+
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.port}"
 
     @property
     def cookie(self):
@@ -274,6 +275,353 @@ def config_block(html):
     m = re.search(r'<script type="application/json" id="cmt-config">(.*?)</script>', html, re.S)
     assert m, "no cmt-config block"
     return json.loads(m.group(1))
+
+
+
+
+def http_contract(app, api_srv, proxy, review_dir):
+    cookie = proxy.cookie
+
+    @check("proxy: token gate answers 403 without token, with a wrong token and with a wrong cookie, and never contacts the app")
+    def _():
+        before = len(app.hits)
+        for path in ("/__review/", "/", "/orders", "/__review/api/comments?project=x", "/__review/session", "/__review/?t=wrong", "/?t=" + proxy.token[:-1]):
+            status, h, body = hreq(proxy.port, "GET", path)
+            assert status == 403, (path, status)
+            assert len(body) < 400 and b"<p>" in body
+            assert h["referrer-policy"] == "no-referrer" and h["x-robots-tag"] == "noindex", h
+        assert hreq(proxy.port, "GET", "/", {"Cookie": "review_session=bogus"})[0] == 403
+        assert hreq(proxy.port, "GET", "/", {"Cookie": "review_session=" + proxy.token})[0] == 403  # the token itself is not the cookie
+        assert hreq(proxy.port, "POST", "/__review/api/comments", {"Content-Type": "application/json"}, b"{}")[0] == 403
+        assert len(app.hits) == before, app.hits[before:]
+
+    @check("proxy: a valid t sets the session cookie, redirects without t, and the cookie opens the app")
+    def _():
+        status, h, _b = hreq(proxy.port, "GET", f"/__review/?a=1&t={proxy.token}&b=2")
+        assert status == 302 and h["location"] == "/__review/?a=1&b=2", h
+        attrs = [a.strip() for a in h["set-cookie"].split(";")]
+        assert attrs[0].startswith("review_session=") and proxy.token not in h["set-cookie"]
+        assert {"HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=604800"} <= set(attrs), attrs
+        assert h["referrer-policy"] == "no-referrer" and h["x-robots-tag"] == "noindex"
+        status, h, body = hreq(proxy.port, "GET", "/__review/", {"Cookie": cookie})
+        assert status == 200 and b"cmt-config" in body and h["x-robots-tag"] == "noindex" and h["referrer-policy"] == "no-referrer"
+        status, h, body = hreq(proxy.port, "GET", "/orders", {"Cookie": cookie})
+        assert status == 200 and b"Fixture app" in body and h["x-robots-tag"] == "noindex"
+        assert hreq(proxy.port, "GET", "/?t=its-an-app-param", {"Cookie": cookie})[0] == 200  # the app can own a t parameter
+        assert hreq(proxy.port, "GET", f"//evil.example/x?t={proxy.token}")[1]["location"] == "/evil.example/x"  # no protocol-relative redirect
+        _s, h, _b = hreq(proxy.port, "GET", f"/\\evil.example/x?t={proxy.token}")  # a browser reads "/\\host" as "//host"
+        assert h["location"] == "/evil.example/x", h
+        _s, h, _b = hreq(proxy.port, "GET", f"/__review/?%74={proxy.token}&b=1&t=nope")  # an encoded key is still the token, and must not stay in the URL
+        assert _s == 302 and h["location"] == "/__review/?b=1" and proxy.token not in h["location"], h
+
+    @check("proxy: forwards method, body, headers and status, drops hop-by-hop headers and the review cookie")
+    def _():
+        hdr = {"Cookie": cookie + "; app_session=abc", "X-Custom": "kept", "Connection": "keep-alive, X-Drop", "X-Drop": "gone", "Content-Type": "application/json", "Host": "evil.example"}
+        status, _h, body = hreq(proxy.port, "POST", "/echo?x=1", hdr, b'{"k":"v"}')
+        got = json.loads(body)
+        assert status == 200 and got["method"] == "POST" and got["path"] == "/echo?x=1" and got["body"] == '{"k":"v"}'
+        seen = got["headers"]
+        assert seen["x-custom"] == "kept" and "x-drop" not in seen, seen
+        assert seen["cookie"] == "app_session=abc", seen  # review_session never reaches the app
+        assert seen["host"] == f"127.0.0.1:{app.server_address[1]}", seen  # the request cannot choose the upstream host
+        assert seen["x-forwarded-proto"] == "http" and seen["x-forwarded-host"] == "evil.example", seen
+        _s, _h, body = hreq(proxy.port, "POST", "/echo", {"Cookie": cookie}, iter([b"ab", b"cd", b"ef"]), chunked=True)
+        assert json.loads(body)["body"] == "abcdef"  # chunked request body
+
+    @check("proxy: longest route prefix wins, the default route takes the rest")
+    def _():
+        status, _h, body = hreq(proxy.port, "GET", "/api/ping?z=1", {"Cookie": cookie})
+        assert status == 200 and json.loads(body) == {"service": "api", "path": "/api/ping?z=1"}
+        before = len(app.hits)
+        assert hreq(proxy.port, "GET", "/apix", {"Cookie": cookie})[0] == 404  # /apix is not under /api: the app answers
+        assert len(app.hits) == before + 1
+
+    @check("proxy: rewrites only X-Frame-Options DENY to SAMEORIGIN, keeps the app CSP as it is, rewrites upstream redirects")
+    def _():
+        _s, h, _b = hreq(proxy.port, "GET", "/denied", {"Cookie": cookie})
+        assert h["x-frame-options"] == "SAMEORIGIN", h
+        assert h["content-security-policy"] == "default-src 'self'; frame-ancestors 'none'", h  # not our business
+        _s, h, _b = hreq(proxy.port, "GET", "/ok-frame", {"Cookie": cookie})
+        assert h["x-frame-options"] == "SAMEORIGIN" and h["content-security-policy"] == "frame-ancestors 'self'", h
+        _s, h, _b = hreq(proxy.port, "GET", "/redirect", {"Cookie": cookie})
+        assert h["location"] == "/orders" and h["server"] == "review-proxy", h
+
+    @check("proxy: a malformed Content-Length or chunk size gets 400, and the proxy keeps working")
+    def _():
+        head = f"POST /echo HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n"
+        for extra in ("Content-Length: abc\r\n\r\n", "Content-Length: -5\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\nZZ\r\nab\r\n0\r\n\r\n",
+                      "Transfer-Encoding: chunked\r\n\r\n-5\r\nab\r\n0\r\n\r\n"):
+            assert raw_status(proxy.port, (head + extra).encode())[0] == 400, extra
+        assert hreq(proxy.port, "GET", "/orders", {"Cookie": cookie})[0] == 200
+
+    @check("proxy: streams a chunked response instead of buffering it")
+    def _():
+        c = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=15)
+        t0 = time.time()
+        c.request("GET", "/stream", headers={"Cookie": cookie})
+        r = c.getresponse()
+        first = r.read(3)
+        assert first == b"one" and time.time() - t0 < 0.6, (first, time.time() - t0)
+        assert r.read() == b"two"
+        c.close()
+
+    @check("proxy: WebSocket upgrade is tunneled in both directions and needs the cookie")
+    def _():
+        hs = lambda ck: (f"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+                         f"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{ck}\r\n").encode()
+        assert raw_status(proxy.port, hs(""))[0] == 403
+        s = socket.create_connection(("127.0.0.1", proxy.port), timeout=6)
+        try:
+            s.sendall(hs(f"Cookie: {cookie}\r\n"))
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += s.recv(4096)
+            assert buf.startswith(b"HTTP/1.1 101") and b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" in buf, buf
+            s.sendall(b"hello-tunnel")
+            assert s.recv(4096) == b"echo:hello-tunnel"
+        finally:
+            s.close()
+
+    @check("proxy: no open proxy (absolute-URL and CONNECT request lines are refused)")
+    def _():
+        canary = serve(AppHandler)
+        try:
+            url = f"http://127.0.0.1:{canary.server_address[1]}/"
+            status, _b = raw_status(proxy.port, f"GET {url} HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n".encode())
+            assert status == 400, status
+            status, _b = raw_status(proxy.port, f"GET {url} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+            assert status in (400, 403), status
+            status, _b = raw_status(proxy.port, f"CONNECT 127.0.0.1:{canary.server_address[1]} HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n".encode())
+            assert status >= 400, status
+            assert hreq(proxy.port, "GET", "/x", {"Cookie": cookie, "Host": f"127.0.0.1:{canary.server_address[1]}"})[0] == 404
+            assert canary.hits == [], canary.hits  # nothing reached the canary
+        finally:
+            canary.shutdown()
+
+    @check("proxy: /__review/ blocks path traversal, hidden files, symlink escapes and the comments file")
+    def _():
+        (review_dir.parent / "secret.txt").write_text("TOP-SECRET", encoding="utf-8")
+        (review_dir / ".hidden").write_text("TOP-SECRET", encoding="utf-8")
+        try:
+            (review_dir / "link.txt").symlink_to(review_dir.parent / "secret.txt")
+        except OSError:
+            pass
+        for path in ("/__review/../secret.txt", "/__review/%2e%2e/secret.txt", "/__review/..%2fsecret.txt", "/__review/%2e%2e%2fsecret.txt",
+                     "/__review/a/../../secret.txt", "/__review//etc/passwd", "/__review/%2fetc%2fpasswd", "/__review/.hidden",
+                     "/__review/link.txt", "/__review/x%00.html", "/__review/..\\secret.txt", "/__review/../review.comments.json", "/__review/.review/comments.json"):
+            status, body = raw_status(proxy.port, f"GET {path} HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n".encode())
+            assert status in (400, 404) and b"TOP-SECRET" not in body and b"root:" not in body, (path, status)
+        assert hreq(proxy.port, "GET", "/__review/index.html", {"Cookie": cookie})[0] == 200
+        assert hreq(proxy.port, "PUT", "/__review/index.html", {"Cookie": cookie})[0] == 405
+
+
+
+
+def comments_contract():
+    ok = {"project": "api-test", "type": "comment", "id": "api00001", "text": "hi", "author": "Ana", "screen": "path:/", "version": "v1"}
+    cf = TMP / "comments-test.json"
+    q = started(review(combine(to_stub("http://127.0.0.1:9"), lambda c: c["proxy"].update(commentsFile=str(cf)))))
+    ck = q.cookie
+    call = lambda *a, **k: comments_api(q, ck, *a, **k)
+
+    @check("proxy API: create, reply, edit, resolve and delete follow the Worker contract")
+    def _():
+        assert call() == (200, {"comments": []})
+        assert call("POST", "", ok) == (201, {"ok": True})
+        assert call("POST", "", ok)[0] == 409
+        r = {"project": "api-test", "type": "reply", "commentId": "api00001", "id": "rep00001", "text": "reply", "author": "Bo"}
+        assert call("POST", "", r)[0] == 201 and call("POST", "", r)[0] == 409
+        assert call("POST", "", {**r, "commentId": "nope0000", "id": "rep00002"})[0] == 404
+        assert call("PATCH", "", {"project": "api-test", "id": "api00001", "replyId": "rep00001", "text": "x", "author": "Ana"})[0] == 403
+        assert call("PATCH", "", {"project": "api-test", "id": "api00001", "replyId": "rep00001", "text": "edited", "author": "Bo"})[0] == 200
+        assert call("PATCH", "", {"project": "api-test", "id": "api00001", "resolved": True, "author": "Zed"})[0] == 200
+        assert call("PATCH", "", {"project": "api-test", "id": "api00001", "replyId": "rep00001", "resolved": True})[0] == 400
+        assert call("PATCH", "", {"project": "api-test", "id": "api00001"})[0] == 400
+        c = call()[1]["comments"][0]
+        assert c["resolved"] is True and c["replies"][0]["text"] == "edited" and c["n"] == 1 and c["createdAt"].endswith("Z")
+        assert call("DELETE", "&id=api00001&replyId=rep00001&author=Ana")[0] == 403
+        assert call("DELETE", "&id=api00001&replyId=rep00001&author=Bo")[0] == 200
+        assert call("DELETE", "&id=api00001&author=Bo")[0] == 403
+        assert call("DELETE", "&id=api00001&author=Ana")[0] == 200
+        assert call() == (200, {"comments": []})
+
+    pc = lambda m="GET", extra="", body=None: call(m, extra, body) if m != "GET" else call(query="?project=rxp")
+
+    @check("proxy API: reactions toggle on a comment and a reply, are idempotent, and return to empty")
+    def _():
+        base = {"project": "rxp", "type": "comment", "id": "rx000001", "text": "hi", "author": "Ana", "screen": "a", "version": "v1"}
+        assert pc("POST", "", base)[0] == 201
+        assert pc("POST", "", {"project": "rxp", "type": "reply", "commentId": "rx000001", "id": "rx000002", "text": "re", "author": "Bo"})[0] == 201
+        react = lambda who, on, e="👍", **kw: pc("PATCH", "", {"project": "rxp", "id": "rx000001", "react": e, "on": on, "author": who, **kw})
+        got = lambda: pc("GET")[1]["comments"][0]
+        assert react("Bo", True)[0] == 200 and react("Bo", True)[0] == 200   # a repeat changes nothing
+        assert got()["reactions"] == {"👍": ["Bo"]}
+        assert react("Cy", True)[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"]}
+        assert react("Cy", True, "✅")[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"], "✅": ["Cy"]}
+        assert react("Bo", False)[0] == 200 and react("Bo", False)[0] == 200
+        assert react("Cy", False)[0] == 200 and react("Cy", False, "✅")[0] == 200
+        assert "reactions" not in got(), got()   # on, then off: empty again
+        assert react("Zed", True, replyId="rx000002")[0] == 200
+        assert got()["replies"][0]["reactions"] == {"👍": ["Zed"]} and "reactions" not in got()
+        assert react("Zed", False, replyId="rx000002")[0] == 200 and "reactions" not in got()["replies"][0]
+
+    @check("proxy API: reactions refuse an emoji outside the set, bad fields, more than 50 names, and long names")
+    def _():
+        p = {"project": "rxp", "id": "rx000001"}
+        patch = lambda **kw: pc("PATCH", "", {**p, "author": "Bo", "on": True, "react": "👍", **kw})[0]
+        assert patch(react="💩") == 400 and patch(react=5) == 400 and patch(react="👍👍") == 400
+        assert patch(on="yes") == 400 and patch(author="") == 400 and patch(author="x" * 81) == 400 and patch(foo=1) == 400
+        assert patch(text="x") == 400 and patch(resolved=True) == 400   # react does not mix with other changes
+        assert patch(replyId="nope0000") == 404
+        post = lambda cid, **kw: pc("POST", "", {"project": "rxp", "type": "comment", "id": cid, "text": "t", "author": "Ana", **kw})[0]
+        assert post("rx000010", reactions={"💩": ["a"]}) == 400 and post("rx000011", reactions=[]) == 400 and post("rx000012", reactions={"👍": "a"}) == 400
+        assert post("rx000013", reactions={"👍": ["a"] * 51}) == 400 and post("rx000014", reactions={"👍": ["x" * 81]}) == 400
+        assert post("rx000015", reactions={"👍": ["a", "a", "b"], "✅": []}) == 201   # an import keeps unique names, drops empty lists
+        assert [c["reactions"] for c in pc("GET")[1]["comments"] if c["id"] == "rx000015"] == [{"👍": ["a", "b"]}]
+        for i in range(50):
+            assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": f"n{i}"})[0] == 200
+        assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n50"})[0] == 422
+        assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n0"})[0] == 200   # already there: no error
+
+    @check("proxy API: validation limits match the Worker")
+    def _():
+        bad = lambda **kw: call("POST", "", {**ok, "id": "val" + secrets.token_hex(3), **kw})[0]
+        assert bad(text="x" * 4001) == 400 and bad(author="x" * 81) == 400 and bad(where="x" * 201) == 400
+        assert bad(path="x" * 1001) == 400 and bad(screen="x" * 65) == 400 and bad(version="x" * 21) == 400
+        assert bad(text="   ") == 400 and bad(fx="1") == 400 and bad(fx=float("nan")) == 400 and bad(createdAt="not a date") == 400
+        assert bad(fx=10**400) == 400 and bad(n=10**400) == 400  # the Worker reads these as Infinity: 400, not a dropped connection
+        assert bad(createdAt="0001-01-01T00:00:00+05:00") == 400 and bad(createdAt="9999-12-31T23:59:59-05:00") == 400
+        assert bad(surprise=1) == 400 and bad(project="Bad Name") == 400 and bad(id="ab") == 400 and bad(type="other") == 400
+        assert call("POST", "", {**ok, "id": "val00099", "replies": [{"id": "rr000001", "author": "Bo", "text": "t"}]})[0] == 201
+        assert call("POST", "", {**ok, "id": "val00098", "replies": [{"id": "rr000001", "author": "Bo", "text": "t", "extra": 1}]})[0] == 400
+        s, b = call("POST", "", {**ok, "id": "val00097", "surprise": 1})
+        assert s == 400 and "unknown field" in b["error"]
+        assert call(query="?project=api-test&bogus=1")[0] == 400 and call(query="?project=Bad")[0] == 400
+        assert call("PUT", "")[0] == 405
+        status, _h, body = hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck, "Content-Type": "application/json"}, b"[1]")
+        assert status == 400 and json.loads(body)["error"] == "body must be an object"
+        assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"{not json")[0] == 400
+        assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"[" * 100000)[0] == 400  # nested too deep for the parser
+        assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, b"x" * 200001)[0] == 413  # request size limit
+        assert hreq(q.port, "POST", "/__review/api/comments", {"Cookie": ck}, iter([b"{}"]), chunked=True)[0] == 411
+
+    @check("proxy API: numbers are assigned by the server and stay stable after a delete")
+    def _():
+        mk = lambda i, **kw: call("POST", "", {**ok, "project": "num-test", "id": f"num{i:05d}", **kw})
+        for i in (1, 2, 3):
+            assert mk(i, n=99)[0] == 201  # a client n is ignored
+        assert [c["n"] for c in call(query="?project=num-test")[1]["comments"]] == [1, 2, 3]
+        assert call("DELETE", "?project=num-test&id=num00002&author=Ana")[0] == 200
+        mk(4)
+        mk(5, screen="path:/orders")
+        mk(6, version="v2")
+        got = {c["id"]: c["n"] for c in call(query="?project=num-test")[1]["comments"]}
+        assert got == {"num00001": 1, "num00003": 3, "num00004": 4, "num00005": 1, "num00006": 1}, got
+
+    @check("proxy API: a number is never used twice, even when the newest comment is deleted")
+    def _():
+        mk = lambda i: call("POST", "", {**ok, "project": "hw-test", "id": f"hw{i:05d}"})
+        nums = lambda: {c["id"]: c["n"] for c in call(query="?project=hw-test")[1]["comments"]}
+        for i in (1, 2, 3):
+            assert mk(i)[0] == 201
+        assert call("DELETE", "?project=hw-test&id=hw00003&author=Ana")[0] == 200
+        assert mk(4)[0] == 201 and nums() == {"hw00001": 1, "hw00002": 2, "hw00004": 4}, nums()
+        for i in (1, 2, 4):
+            assert call("DELETE", f"?project=hw-test&id=hw{i:05d}&author=Ana")[0] == 200
+        assert mk(5)[0] == 201 and nums() == {"hw00005": 5}, nums()  # even an empty list keeps counting
+
+    @check("proxy API: concurrent writes keep every comment and unique numbers")
+    def _():
+        errors = []
+
+        def work(t):
+            for i in range(15):
+                s, _b = call("POST", "", {**ok, "project": "conc-test", "id": f"c{t}x{i:03d}", "author": f"u{t}"})
+                if s != 201:
+                    errors.append(s)
+        threads = [threading.Thread(target=work, args=(t,)) for t in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        got = call(query="?project=conc-test")[1]["comments"]
+        assert not errors and len(got) == 120 and sorted(c["n"] for c in got) == list(range(1, 121))
+
+    @check("proxy API: store file is written atomically (no temp files left, owner-only mode, valid JSON)")
+    def _():
+        assert [f.name for f in TMP.glob("comments-test.json*")] == ["comments-test.json"], list(TMP.glob("comments-test.json*"))
+        assert (cf.stat().st_mode & 0o777) == 0o600
+        assert len(json.loads(cf.read_text())["conc-test"]) == 120
+
+    @check("proxy API: comments survive a proxy restart")
+    def _():
+        before = call(query="?project=num-test")[1]
+        q.stop()
+        q2 = started(q.dir)   # the same review folder, a new process
+        assert comments_api(q2, q2.cookie, query="?project=num-test")[1] == before
+        assert comments_api(q2, q2.cookie, "POST", "", {**ok, "project": "num-test", "id": "num00007"})[0] == 201
+        assert [c["n"] for c in comments_api(q2, q2.cookie, query="?project=num-test")[1]["comments"]][-1] == 5  # next after 4 in path:/
+
+    @check("proxy API: old comments without n are numbered once, in creation order, and the limit of 500 holds")
+    def _():
+        legacy = TMP / "legacy.json"
+        mk = lambda i, at, **kw: {"id": f"leg{i:05d}", "screen": "path:/", "version": "v1", "path": "", "fx": 0, "fy": 0, "pageX": 0, "pageY": 0, "where": "",
+                                  "text": "old", "author": "Ana", "createdAt": at, "resolved": False, "replies": [], **kw}
+        legacy.write_text(json.dumps({
+            "old-test": [mk(1, "2030-01-03T00:00:00.000Z"), mk(2, "2030-01-01T00:00:00.000Z"), mk(3, "2030-01-02T00:00:00.000Z"),
+                         mk(4, "2030-01-04T00:00:00.000Z", n=7, screen="path:/orders")],
+            "full-test": [mk(i, f"2030-01-01T00:00:{i % 60:02d}.000Z", n=i + 1) for i in range(500)]}), encoding="utf-8")
+        p2 = started(review(combine(to_stub("http://127.0.0.1:9"), lambda c: c["proxy"].update(commentsFile=str(legacy)))))
+        try:
+            c2 = p2.cookie
+            got = {c["id"]: c["n"] for c in comments_api(p2, c2, query="?project=old-test")[1]["comments"]}
+            assert got == {"leg00001": 3, "leg00002": 1, "leg00003": 2, "leg00004": 7}, got
+            assert comments_api(p2, c2, "POST", "", {**ok, "project": "old-test", "id": "leg00005"})[0] == 201
+            stored = {c["id"]: c["n"] for c in json.loads(legacy.read_text())["old-test"]}
+            assert stored == {"leg00001": 3, "leg00002": 1, "leg00003": 2, "leg00004": 7, "leg00005": 4}, stored  # backfilled once, then stored
+            s, b = comments_api(p2, c2, "POST", "", {**ok, "project": "full-test", "id": "leg99999"})
+            assert s == 422 and "limit" in b["error"], (s, b)
+        finally:
+            p2.stop()
+
+
+
+
+def misc_contract():
+    @check("proxy: share link is the only stdout line, https with --public-host, and a token is generated when none is given")
+    def _():
+        p = started(review(combine(to_stub("http://127.0.0.1:9"), lambda c: c.update(readOnly=False))), "--public-host", "https://my-pc.tail1234.ts.net", token=None)
+        try:
+            lines = p.out.read_text().splitlines()
+            assert len(lines) == 1 and re.fullmatch(r"https://my-pc\.tail1234\.ts\.net/__review/\?t=[A-Za-z0-9_-]{30,}", lines[0]), lines
+            p.token = lines[0].split("t=")[1]
+            assert p.token not in p.err.read_text()
+            status, h, _b = hreq(p.port, "GET", f"/__review/?t={p.token}")
+            assert status == 302 and "set-cookie" in h
+            status, _h, body = hreq(p.port, "POST", "/echo", {"Cookie": h["set-cookie"].split(";")[0]})
+            assert status == 503  # nothing listens upstream: a clean 503 (review paused), no hang, no traceback
+        finally:
+            p.stop()
+
+    @check("proxy: a silent or half-sent request is closed after the idle timeout, before the token gate")
+    def _():
+        p = started(review(combine(to_stub("http://127.0.0.1:9"), lambda c: c["proxy"].update(idleTimeout=2))))
+        try:
+            for data in (b"", b"GET / HTTP/1.1\r\nHost: x\r\n", b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 60000\r\n\r\n"):
+                s = socket.create_connection(("127.0.0.1", p.port), timeout=9)
+                t0 = time.time()
+                try:
+                    if data:
+                        s.sendall(data)
+                    s.recv(4096)  # the server closes the connection: b"" or an error answer
+                except socket.timeout:
+                    raise AssertionError(f"the server still waits after 9 s: {data!r}") from None
+                except OSError:
+                    pass
+                finally:
+                    s.close()
+                assert time.time() - t0 < 6, (data, time.time() - t0)
+            assert hreq(p.port, "GET", "/", {})[0] == 403  # still serving
+        finally:
+            p.stop()
 
 
 def main():
@@ -316,16 +664,6 @@ def main():
         assert started(review(at("2097-01-01T00:00:00"))).get("/__review/meta").json()["expiresAt"] == "2097-01-01T00:00:00Z"
         p = started(review(at("2099-01-01T00:00:00Z")), "--expires-at", "2098-02-03T04:05:06Z")
         assert p.get("/__review/meta").json()["expiresAt"] == "2098-02-03T04:05:06Z"
-
-    @check("meta: legacy mode answers the flag values")
-    def _():
-        d = TMP / "legacy-meta"
-        d.mkdir()
-        s = stub()
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url])
-        assert p.get("/__review/meta").json() == {"version": None, "expiresAt": None, "readOnly": False, "resetEnabled": False}
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url, "--read-only", "--expires-at", "2099-01-01T00:00:00Z"])
-        assert p.get("/__review/meta").json() == {"version": None, "expiresAt": "2099-01-01T00:00:00Z", "readOnly": True, "resetEnabled": False}
 
     @check("appVersion command: first stdout line, no shell, review folder as cwd, no token in its environment, cached")
     def _():
@@ -440,10 +778,10 @@ def main():
         r = p.post_json("/api/orders", {"item": "Allowed"})  # allowWrite in the fixture
         assert r.status == 201 and r.json()["source"] == "api", (r.status, r.body)
 
-    @check("read-only: allowWrite matches method and path pattern, flags and config override each other")
+    @check("read-only: allowWrite matches method and path pattern, and readOnly false lets writes through")
     def _():
         s = stub()
-        mk = lambda e=None: review(combine(to_stub(s.url), lambda c: c.update(allowWrite=[{"method": "delete", "path": "/api/items/{id}"}]), e or (lambda c: None)))
+        mk = lambda e=None: review(combine(to_stub(s.url), lambda c: c.update(allowWrite=[{"method": "DELETE", "path": "/api/items/{id}"}]), e or (lambda c: None)))
         p = started(mk())
         n = len(s.hits)
         assert p.req("DELETE", "/api/items/5").status == 200 and len(s.hits) == n + 1
@@ -451,23 +789,8 @@ def main():
         assert p.req("PUT", "/api/items/5").status == 403
         assert p.req("DELETE", "/api/items").status == 403
         assert len(s.hits) == n + 1
-        p = started(mk(), "--no-read-only")
-        assert p.post_json("/x", {}).status == 200 and p.get("/__review/meta").json()["readOnly"] is False
         p = started(mk(lambda c: c.update(readOnly=False)))
-        assert p.post_json("/x", {}).status == 200
-        p = started(mk(lambda c: c.update(readOnly=False)), "--read-only")
-        assert p.post_json("/x", {}).status == 403 and p.get("/__review/meta").json()["readOnly"] is True
-
-    @check("read-only: legacy mode is off by default and --read-only turns it on")
-    def _():
-        d = TMP / "legacy-ro"
-        d.mkdir()
-        s = stub()
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url])
-        assert p.post_json("/x", {}).status == 200
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url, "--read-only"])
-        r = p.post_json("/x", {})
-        assert r.status == 403 and r.headers["x-review-read-only"] == "1"
+        assert p.post_json("/x", {}).status == 200 and p.get("/__review/meta").json()["readOnly"] is False
 
     @check("read-only: the proxy's own auto-login call and the comments API are not blocked")
     def _():
@@ -679,21 +1002,20 @@ def main():
             assert r.status == 503 and r.body == b'{"detail":"review paused","retryAfterSeconds":30}', (h, r.status, r.body)
             assert r.headers["content-type"] == JSON_CT and r.headers["retry-after"] == "30"
         assert p.req("HEAD", "/anything").status == 503
-        p2 = started(review(to_stub(f"http://127.0.0.1:{dead}")), "--no-read-only")
+        p2 = started(review(combine(to_stub(f"http://127.0.0.1:{dead}"), lambda c: c.update(readOnly=False))))
         r = p2.post_json("/anything", {"a": 1})
         assert r.status == 503 and r.json()["detail"] == "review paused"
 
-    @check("paused: an upstream that does not answer gives 503 after the timeout (config value and --upstream-timeout)")
+    @check("paused: an upstream that does not answer gives 503 after the timeout (proxy.upstreamTimeoutSeconds)")
     def _():
         def hang(h, n):
             time.sleep(6)
             return 200, "text/plain", b"late"
         s = stub(hang)
-        for p, extra in ((started(review(combine(to_stub(s.url), lambda c: c["proxy"].update(upstreamTimeoutSeconds=1)))), ()),
-                         (started(review(to_stub(s.url)), "--upstream-timeout", "1"), ())):
-            t0 = time.time()
-            r = p.get("/slow", timeout=12)
-            assert r.status == 503 and 0.8 <= time.time() - t0 < 4.5, (r.status, time.time() - t0)
+        p = started(review(combine(to_stub(s.url), lambda c: c["proxy"].update(upstreamTimeoutSeconds=1))))
+        t0 = time.time()
+        r = p.get("/slow", timeout=12)
+        assert r.status == 503 and 0.8 <= time.time() - t0 < 4.5, (r.status, time.time() - t0)
 
     @check("paused: a WebSocket tunnel that cannot connect answers 503 JSON")
     def _():
@@ -766,6 +1088,7 @@ def main():
         d = TMP / "no-layer" / "live-app-review" / "scripts"   # a copy without the sibling skill mockup-review
         d.mkdir(parents=True)
         shutil.copy(PROXY, d / "review-proxy.py")
+        shutil.copy(PROXY.with_name("review_config.py"), d / "review_config.py")
         shutil.copytree(SKILL / "assets", d.parent / "assets")
         r = subprocess.run([sys.executable, str(d / "review-proxy.py"), "--config", str(review() / "review.json"), "--check"], capture_output=True, text=True, timeout=20, env=BASE_ENV)
         assert r.returncode != 0 and "comment layer not found" in r.stderr and "mockup-review" in r.stderr, r.stderr
@@ -805,6 +1128,7 @@ def main():
         d = TMP / "no-template" / "scripts"
         d.mkdir(parents=True)
         shutil.copy(PROXY, d / "review-proxy.py")
+        shutil.copy(PROXY.with_name("review_config.py"), d / "review_config.py")
         r = subprocess.run([sys.executable, str(d / "review-proxy.py"), "--config", str(review() / "review.json"), "--port", str(free_port())],
                            capture_output=True, text=True, timeout=20, env=BASE_ENV)
         assert r.returncode != 0 and "review-frame.html" in r.stderr and "Traceback" not in r.stderr, r.stderr
@@ -826,7 +1150,7 @@ def main():
     @check("hardening: a WebSocket upgrade that the app does not answer with 101 is a normal response and no byte tunnel")
     def _():
         s = stub()
-        p = started(review(to_stub(s.url)), "--no-read-only")
+        p = started(review(combine(to_stub(s.url), lambda c: c.update(readOnly=False))))
         c = socket.create_connection(("127.0.0.1", p.port), timeout=6)
         try:
             c.sendall((f"GET /api/x HTTP/1.1\r\nHost: x\r\nCookie: {p.cookie}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -884,7 +1208,7 @@ def main():
         finally:
             c.close()
 
-    @check("hardening: read-only drops X-HTTP-Method-Override style headers and the _method parameter, and no mode forwards the headers")
+    @check("hardening: read-only drops X-HTTP-Method-Override style headers and the _method parameter, and the proxy never forwards the headers")
     def _():
         seen = []
         s = stub(lambda h, n: (seen.append(h.headers.get("X-HTTP-Method-Override")), (200, "text/plain", b"ok"))[1])
@@ -895,7 +1219,7 @@ def main():
         for path in ("/api/items/1?_method=DELETE", "/api/items/1?a=1&_METHOD=put"):
             assert p.get(path).status == 403, path
         assert s.hits == [] and p.get("/api/items/1").status == 200
-        p2 = started(review(to_stub(s.url)), "--no-read-only")
+        p2 = started(review(combine(to_stub(s.url), lambda c: c.update(readOnly=False))))
         assert p2.get("/api/items/1", headers={"X-HTTP-Method-Override": "DELETE"}).status == 200
         assert seen == [None, None], seen  # the plain GET and the override GET: the header never reached the app
 
@@ -930,41 +1254,31 @@ def main():
         r = run_proxy(["--config", str(d / "review.json"), "--check"])
         assert r.returncode != 0 and "by must name" in r.stderr and r.stdout == "", (r.returncode, r.stdout, r.stderr)
 
-    # ---------- flags, precedence, legacy ----------
-    @check("flags: config port, --port, --route, --comments-file, --public-host, --review-dir and --idle-timeout win over the config")
+    # ---------- runtime flags ----------
+    @check("flags: proxy.port, --port, publicHost, --public-host and proxy.idleTimeout set the port, the link and the idle limit")
     def _():
-        a, b = stub(lambda h, n: (200, "text/plain", b"A")), stub(lambda h, n: (200, "text/plain", b"B"))
-        d = review(to_stub(a.url))
+        a = stub(lambda h, n: (200, "text/plain", b"A"))
+        d = review(combine(to_stub(a.url), lambda c: c["proxy"].update(idleTimeout=1)))
         cfg_port = json.loads((d / "review.json").read_text())["proxy"]["port"]
         p = started(d, port=False)  # no --port: proxy.port from the config
         assert p.port == cfg_port and p.get("/x").text == "A"
         assert p.link() == f"https://demo-node.tail0000.ts.net/__review/?t={p.token}", p.link()  # publicHost from the config
         assert p.err.read_text().startswith(f"review-proxy: listening on 127.0.0.1:{cfg_port}, comments in {(d / '.review' / 'comments.json').resolve()}")
-        p.stop()
-        p = started(d, "--public-host", "")  # an empty value turns the config host off (review.py sends it when Funnel is off)
-        assert p.link() == f"http://127.0.0.1:{p.port}/__review/?t={p.token}", p.link()
-        p.stop()
-        cf = TMP / "flag-comments" / "c.json"
-        other = TMP / "other-review-dir"
-        other.mkdir()
-        (other / "only-in-b.txt").write_text("b-file")
-        p = started(d, "--route", "/=" + b.url, "--route", "/extra=" + a.url, "--comments-file", str(cf), "--public-host", "https://flag.example.ts.net",
-                    "--review-dir", str(other), "--idle-timeout", "1")
-        assert p.port != cfg_port and p.get("/x").text == "B" and p.get("/extra/y").text == "A"
-        assert p.link() == f"https://flag.example.ts.net/__review/?t={p.token}" and p.token not in p.err.read_text()
-        assert p.post_json("/__review/api/comments", {"project": "fixture-review", "type": "comment", "id": "fl000001", "text": "t", "author": "a"}).status == 201
-        assert cf.is_file() and not (d / ".review" / "comments.json").exists()
-        assert p.get("/__review/only-in-b.txt").text == "b-file"
         s = socket.create_connection(("127.0.0.1", p.port), timeout=5)
         t0 = time.time()
         try:
             assert s.recv(10) == b"" and time.time() - t0 < 4  # a silent connection is closed after the idle timeout
         finally:
             s.close()
+        p.stop()
+        p = started(d, "--public-host", "")  # an empty value turns the config host off (review.py sends it when Funnel is off)
+        assert p.link() == f"http://127.0.0.1:{p.port}/__review/?t={p.token}" and p.port != cfg_port, p.link()
+        p = started(d, "--public-host", "https://flag.example.ts.net")
+        assert p.link() == f"https://flag.example.ts.net/__review/?t={p.token}" and p.token not in p.err.read_text()
 
-    @check("flags: the config ignores keys it does not use, and the token gate and cookie still work")
+    @check("flags: the token gate and cookie work, and --config is required, and a bad --expires-at is refused")
     def _():
-        p = started(review(lambda c: (c.update(unknownKey=1), c["apps"][0].update(extra={"a": 1}), c["funnel"].update(more=True))))
+        p = started(review())
         r = call(p.port, "GET", "/__review/")
         assert r.status == 403 and "no longer valid" in r.text
         assert call(p.port, "GET", "/__review/?t=wrong").status == 403
@@ -974,51 +1288,20 @@ def main():
         assert ck.startswith("review_session=") and all(x in ck for x in ("HttpOnly", "Secure", "SameSite=Lax")), ck
         assert p.get("/").headers.get("x-frame-options") == "SAMEORIGIN"  # the fixture web app sends DENY
         assert p.get("/orders").status == 200 and p.get("/api/orders").json()["orders"]
-        assert p.link() == f"https://demo-node.tail0000.ts.net/__review/?t={p.token}"
-
-    @check("legacy: --review-dir, --route, --session-config, --comments-file, --public-host and a served index.html all still work")
-    def _():
-        d = TMP / "legacy"
-        d.mkdir()
-        (d / "index.html").write_text("LEGACY-INDEX")
-        s = stub()
-        sess = TMP / "legacy-session.json"
-        sess.write_text(json.dumps({"login": {"route": "/api", "path": "/api/login", "encoding": "json", "fields": {"username": "$FIXTURE_USER", "password": "$FIXTURE_PASS"}},
-                                    "tokenField": "access_token", "store": [{"type": "localStorage", "key": "k", "value": "{token}"}]}))
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url, "--route", f"/api=http://127.0.0.1:{API_PORT}",
-                               "--session-config", str(sess), "--public-host", "my-pc.tail1234.ts.net"])
-        assert p.link() == f"https://my-pc.tail1234.ts.net/__review/?t={p.token}" and len(p.out.read_text().splitlines()) == 1
-        assert p.get("/__review/").text == "LEGACY-INDEX"
-        assert p.get("/__review/session").json()["store"][0]["value"].startswith("fx-")
-        assert p.post_json("/__review/api/comments", {"project": "legacy-p", "type": "comment", "id": "lg000001", "text": "t", "author": "a"}).status == 201
-        assert (TMP / "legacy.comments.json").is_file() and not (d / ".review").exists()  # the old default place
-        assert p.req("POST", "/__review/reset", {"X-Review-Reset": "1"}).json() == {"error": "reset disabled"}
-        assert p.post_json("/anything", {}).status == 200  # no read-only, no mocks
-        cf = TMP / "legacy-explicit.json"
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url, "--comments-file", str(cf)])
-        assert p.post_json("/__review/api/comments", {"project": "legacy-p", "type": "comment", "id": "lg000002", "text": "t", "author": "a"}).status == 201 and cf.is_file()
-        p = Proxy(legacy_args=["--review-dir", str(d), "--route", "/=" + s.url, "--expires-at", "2000-01-01T00:00:00Z"])
-        assert call(p.port, "GET", "/__review/").status == 410
-
-    @check("flags: --review-dir or --config is required (usage error), and a bad --expires-at or --upstream-timeout is refused")
-    def _():
         r = run_proxy(["--port", str(free_port())])
-        assert r.returncode == 2 and "--review-dir" in r.stderr, (r.returncode, r.stderr)
-        d = review()
-        for args in (["--expires-at", "tomorrow"], ["--upstream-timeout", "abc"], ["--read-only=maybe"]):
-            r = run_proxy(["--config", str(d / "review.json"), "--port", str(free_port()), *args])
-            assert r.returncode != 0 and "Traceback" not in r.stderr, (args, r.stderr)
+        assert r.returncode == 2 and "--config" in r.stderr, (r.returncode, r.stderr)
+        r = run_proxy(["--config", str(review() / "review.json"), "--port", str(free_port())], env={"REVIEW_TOKEN": "short"})
+        assert r.returncode != 0 and "REVIEW_TOKEN" in r.stderr
+        for old in ("--review-dir", "--route", "--session-config", "--comments-file", "--idle-timeout", "--upstream-timeout", "--read-only"):
+            assert run_proxy(["--config", str(review() / "review.json"), old, "x"]).returncode == 2, old   # the old flags are gone
+        r = run_proxy(["--config", str(review() / "review.json"), "--port", str(free_port()), "--expires-at", "tomorrow"])
+        assert r.returncode != 0 and "Traceback" not in r.stderr, r.stderr
 
     # ---------- config validation ----------
-    def bad_cfg(name, edit, needle, files=None, env=None, code=None):
-        @check(f"config error: {name}")
-        def _():
-            d = review(edit, files)
-            r = run_proxy(["--config", str(d / "review.json"), "--port", str(free_port())], env=env)
-            assert r.returncode != 0, "the proxy started"
-            if code is not None:
-                assert r.returncode == code, r.returncode
-            assert needle in r.stderr and "Traceback" not in r.stderr and r.stdout == "", (r.stdout, r.stderr[-300:])
+    # review_config.validate is the one validator. review.py and the proxy both call it. This table tests it once, in this process.
+    sys.path.insert(0, str(SKILL / "scripts"))
+    import review_config
+    secret = "lit-" + secrets.token_hex(6)
 
     def pop(k):
         return lambda c: c.pop(k)
@@ -1026,59 +1309,108 @@ def main():
     def setk(**kw):
         return lambda c: c.update(kw)
 
-    bad_cfg("project missing", pop("project"), "project is required")
-    bad_cfg("project name invalid", setk(project="Bad Name"), "project is required")
-    bad_cfg("title empty", setk(title=""), "title")
-    bad_cfg("reviewVersion too long", setk(reviewVersion="v" * 21), "reviewVersion")
-    bad_cfg("reviewNote too long", setk(reviewNote="n" * 301), "reviewNote")
-    bad_cfg("publicHost not a host", setk(publicHost="bad host!"), "publicHost")
-    bad_cfg("proxy.port out of range", lambda c: c["proxy"].update(port=70000), "proxy.port")
-    bad_cfg("proxy.idleTimeout zero", lambda c: c["proxy"].update(idleTimeout=0), "proxy.idleTimeout")
-    bad_cfg("proxy.upstreamTimeoutSeconds negative", lambda c: c["proxy"].update(upstreamTimeoutSeconds=-1), "proxy.upstreamTimeoutSeconds")
-    bad_cfg("app name used twice", lambda c: c["apps"].append(dict(c["apps"][0])), "used twice")
-    bad_cfg("app port not an integer", lambda c: c["apps"][0].update(port="x"), "port")
-    bad_cfg("routes missing", pop("routes"), "routes")
-    bad_cfg("route to an unknown app", setk(routes={"/": "nope"}), "unknown app")
-    bad_cfg("route under /__review", setk(routes={"/": "web", "/__review": "web"}), "reserved")
-    bad_cfg("no default route", setk(routes={"/api": "api"}), "default route")
-    bad_cfg("mock under /__review", setk(mocks=[{"path": "/__review/x", "json": 1}]), "cannot match a path under /__review")
-    bad_cfg("mock without json or table", setk(mocks=[{"path": "/x"}]), "needs json or table")
-    bad_cfg("mock status out of range", setk(mocks=[{"path": "/x", "status": 99, "json": 1}]), "status")
+    CASES = [
+        ("project missing", pop("project"), "project", 2),
+        ("project name invalid", setk(project="Bad Name"), "project", 2),
+        ("unknown top-level key", setk(unknownKey=1), "unknown key unknownKey", 2),
+        ("unknown key in an app", lambda c: c["apps"][0].update(extra=1), "unknown key extra", 2),
+        ("funnel.mode was removed", lambda c: c["funnel"].update(mode="external"), "funnel.mode was removed", 2),
+        ("funnel port not allowed", lambda c: c["funnel"].update(port=444), "funnel.port", 2),
+        ("title empty", setk(title=""), "title", 2),
+        ("reviewVersion too long", setk(reviewVersion="v" * 21), "reviewVersion", 2),
+        ("reviewNote too long", setk(reviewNote="n" * 301), "reviewNote", 2),
+        ("publicHost not a host", setk(publicHost="bad host!"), "publicHost", 2),
+        ("proxy.port out of range", lambda c: c["proxy"].update(port=70000), "proxy.port", 2),
+        ("proxy.idleTimeout zero", lambda c: c["proxy"].update(idleTimeout=0), "proxy.idleTimeout", 2),
+        ("proxy.upstreamTimeoutSeconds negative", lambda c: c["proxy"].update(upstreamTimeoutSeconds=-1), "proxy.upstreamTimeoutSeconds", 2),
+        ("app name used twice", lambda c: c["apps"].append(dict(c["apps"][0])), "duplicate app name", 2),
+        ("app name reserved", lambda c: c["apps"][0].update(name="proxy"), "reserved", 2),
+        ("app port not an integer", lambda c: c["apps"][0].update(port="x"), "port", 2),
+        ("routes missing", pop("routes"), "routes", 2),
+        ("route to an unknown app", setk(routes={"/": "nope"}), "routes[/]", 2),
+        ("route under /__review", setk(routes={"/": "web", "/__review": "web"}), "bad path prefix", 2),
+        ("no default route", setk(routes={"/api": "api"}), 'needs the key "/"', 2),
+        ("route to https", setk(routes={"/": "https://example.com"}), "routes[/]", 2),
+        ("route with a path", setk(routes={"/": "http://127.0.0.1:9/base"}), "routes[/]", 2),
+        ("mock under /__review", setk(mocks=[{"path": "/__review/x", "json": 1}]), "stay out of /__review", 2),
+        ("mock without json or table", setk(mocks=[{"path": "/x"}]), "needs json or table", 2),
+        ("mock status out of range", setk(mocks=[{"path": "/x", "status": 99, "json": 1}]), "status", 2),
+        ("mock path without a slash", setk(mocks=[{"path": "x", "json": 1}]), "must start with /", 2),
+        ("allowWrite with GET", setk(allowWrite=[{"method": "GET", "path": "/x"}]), "allowWrite[0]", 2),
+        ("allowWrite bad path", setk(allowWrite=[{"method": "POST", "path": "orders"}]), "allowWrite[0]", 2),
+        ("ttl and expiresAt together", setk(expiresAt="2099-01-01T00:00:00Z"), "not both", 2),
+        ("ttl invalid", setk(ttl="7w"), "ttl", 2),
+        ("expiresAt invalid", lambda c: (c.pop("ttl"), c.update(expiresAt="tomorrow")), "ISO 8601", 2),
+        ("appVersion literal invalid", setk(appVersion="has space"), "appVersion", 2),
+        ("appVersion command has the wrong type", setk(appVersion={"command": 5}), "appVersion", 2),
+        ("reset.command empty", setk(reset={"command": []}), "reset.command", 2),
+        ("reset.timeoutSeconds zero", setk(reset={"command": ["x"], "timeoutSeconds": 0}), "timeoutSeconds", 2),
+        ("screen id used twice", setk(frame={"screens": [{"id": "a", "src": "/"}, {"id": "a", "src": "/"}]}), "duplicate id", 2),
+        ("screen src is a network path", setk(frame={"screens": [{"id": "a", "src": "//evil.example/"}]}), "single /", 2),
+        ("screen note too long", setk(frame={"screens": [{"id": "a", "src": "/", "note": "n" * 301}]}), "note", 2),
+        ("readOnly not a boolean", setk(readOnly="yes"), "readOnly", 2),
+        ("session with a literal credential", lambda c: c["session"]["login"]["fields"].update(password=secret), "Literal values found for: password", 3),
+        ("a secret-like key in an app env", lambda c: c["apps"][0]["env"].update(DB_PASSWORD="x"), "looks like a secret", 3),
+    ]
+
+    @check(f"config: validate refuses {len(CASES)} bad files with a clear message and the right exit code, and never prints a credential value")
+    def _():
+        review_config.validate(json.loads((FIX / "review.json").read_text()))   # the fixture itself is valid
+        for name, edit, needle, code in CASES:
+            cfg = json.loads((FIX / "review.json").read_text())
+            edit(cfg)
+            try:
+                review_config.validate(cfg)
+            except review_config.ConfigError as e:
+                assert needle in str(e) and e.code == code and secret not in str(e), (name, e.code, str(e))
+            else:
+                raise AssertionError(name + ": the file was accepted")
+
+    def bad_cfg(name, edit, needle, files=None, env=None):   # what only the proxy can check: it builds the path patterns, the mock rules and the login
+        @check(f"config error (proxy only): {name}")
+        def _():
+            d = review(edit, files)
+            r = run_proxy(["--config", str(d / "review.json"), "--check"], env=env)
+            assert r.returncode != 0, "the proxy started"
+            assert needle in r.stderr and "Traceback" not in r.stderr and r.stdout == "", (r.stdout, r.stderr[-300:])
+
     bad_cfg("mock by not in path", setk(mocks=[{"path": "/x/{a}", "by": "b", "table": {}, "json": 1}]), "by must name")
     bad_cfg("mock table without by", setk(mocks=[{"path": "/x/{a}", "table": {"1": {"json": 1}}}]), "needs by")
     bad_cfg("mock table entry without json", setk(mocks=[{"path": "/x/{a}", "by": "a", "table": {"1": {"status": 200}}}]), "table entry")
     bad_cfg("mock parameter used twice", setk(mocks=[{"path": "/x/{a}/{a}", "json": 1}]), "used twice")
-    bad_cfg("mock path without a slash", setk(mocks=[{"path": "x", "json": 1}]), "path must be")
-    bad_cfg("allowWrite with GET", setk(allowWrite=[{"method": "GET", "path": "/x"}]), "allowWrite[0].method")
-    bad_cfg("allowWrite bad path", setk(allowWrite=[{"method": "POST", "path": "orders"}]), "path must be")
     bad_cfg("mocksFile missing", setk(mocksFile="nope.json"), "mocksFile")
     bad_cfg("mocksFile not an array", setk(mocksFile="obj.json"), "JSON array", files={"obj.json": "{}"})
-    bad_cfg("ttl and expiresAt together", setk(expiresAt="2099-01-01T00:00:00Z"), "not both")
-    bad_cfg("ttl invalid", setk(ttl="7w"), "ttl")
-    bad_cfg("expiresAt invalid", lambda c: (c.pop("ttl"), c.update(expiresAt="tomorrow")), "ISO 8601")
-    bad_cfg("appVersion literal invalid", setk(appVersion="has space"), "appVersion")
-    bad_cfg("appVersion command has the wrong type", setk(appVersion={"command": 5}), "appVersion")
-    bad_cfg("reset.command empty", setk(reset={"command": []}), "reset.command")
-    bad_cfg("reset.timeoutSeconds zero", setk(reset={"command": ["x"], "timeoutSeconds": 0}), "timeoutSeconds")
-    bad_cfg("screen id used twice", setk(frame={"screens": [{"id": "a", "src": "/"}, {"id": "a", "src": "/"}]}), "unique id")
-    bad_cfg("screen src is a network path", setk(frame={"screens": [{"id": "a", "src": "//evil.example/"}]}), "single /")
-    bad_cfg("screen note too long", setk(frame={"screens": [{"id": "a", "src": "/", "note": "n" * 301}]}), "note")
-    bad_cfg("readOnly not a boolean", setk(readOnly="yes"), "readOnly")
-    secret = "lit-" + secrets.token_hex(6)
-    bad_cfg("session with a literal credential: exit 1, field names only, no value", lambda c: c["session"]["login"]["fields"].update(password=secret),
-            "Literal values found for: password", code=1)
-    bad_cfg("session needs an environment variable that is missing", lambda c: None, "needs these environment variables", env={"FIXTURE_USER": ""})
 
-    @check("config error: the literal credential value is never printed, and an unreadable config file gives a clean message")
+    @check("config error (proxy only): a login variable that is missing is named without a value, a literal login value is refused, and an unreadable file gives a clean message")
     def _():
+        r = run_proxy(["--config", str(review() / "review.json"), "--check"], env={"FIXTURE_USER": ""})
+        assert "needs these environment variables" not in r.stderr   # --check does not read the login. Starting does
+        r = run_proxy(["--config", str(review() / "review.json"), "--port", str(free_port())], env={"FIXTURE_USER": ""})
+        assert r.returncode != 0 and "needs these environment variables: FIXTURE_USER" in r.stderr and "Traceback" not in r.stderr, r.stderr
         d = review(lambda c: c["session"]["login"]["fields"].update(password=secret))
         r = run_proxy(["--config", str(d / "review.json"), "--port", str(free_port())])
-        assert secret not in r.stderr + r.stdout
+        assert r.returncode == 3 and secret not in r.stderr + r.stdout, (r.returncode, r.stderr)
         (d / "review.json").write_text("{not json")
         r = run_proxy(["--config", str(d / "review.json"), "--port", str(free_port())])
         assert r.returncode != 0 and "--config" in r.stderr and "Traceback" not in r.stderr, r.stderr
         r = run_proxy(["--config", str(d / "missing.json"), "--port", str(free_port())])
         assert r.returncode != 0 and "--config" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+    # ---------- HTTP contract: gate, forwarding, WebSocket, static paths, comments API, link ----------
+    app, api_srv = serve(AppHandler), serve(ApiHandler)
+    cleanups.extend([app.shutdown, api_srv.shutdown])
+    login = {"login": {"route": "/api", "method": "POST", "path": "/api/v1/auth/token", "encoding": "form",
+                       "fields": {"username": "$REVIEW_LOGIN_USER", "password": "$REVIEW_LOGIN_PASS"}},
+             "tokenField": "access_token", "store": [{"type": "localStorage", "key": "app_token", "value": "{token}"}]}
+
+    def plain(c):   # no mocks, writes allowed: the proxy as a plain gate and forwarder
+        c.update(routes={"/": f"http://127.0.0.1:{app.server_address[1]}", "/api": f"http://127.0.0.1:{api_srv.server_address[1]}"}, session=login, readOnly=False, mocks=[])
+        c.pop("mocksFile", None)
+    review_dir = review(plain)
+    proxy = started(review_dir, "--public-host", "", env={"REVIEW_LOGIN_USER": LOGIN_USER, "REVIEW_LOGIN_PASS": LOGIN_PASS})   # plain HTTP, no public host
+    http_contract(app, api_srv, proxy, review_dir)
+    comments_contract()
+    misc_contract()
 
 
 if __name__ == "__main__":
