@@ -26,13 +26,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 - `mockup-review` skill: single-file clickable prototype with a built-in comment layer, a Cloudflare Worker comment API, deploy and pull scripts, and a headless layer test
 - `live-app-review` skill: reviews a running local app through `review-proxy.py` (token gate, frame mode, optional auto-login) exposed with Tailscale Funnel, with pin numbers that never change. `SKILL.md` documents the `review.json` workflow, every feature, the rules, and troubleshooting. Funnel needs human approval before `review.py up --funnel`, and `review.py` never runs `sudo`
-- One canonical comment layer in `mockup-review/assets/layer/layer.html`. `inject.py` builds both templates from it, and each test script fails when a template layer drifts
+- One canonical comment layer in `mockup-review/assets/layer/layer.css` and `layer.js`. The `live-app-review` proxy serves both files at `/__review/`. `mockup-review/scripts/inject.py` builds the layer into the page at deploy time, so no template holds a copy
 - `live-app-review` supervisor `review.py` (`up`, `down`, `status`, `logs`, `preflight`, `verify`, `link`) that reads one `review.json`, starts the apps and the proxy detached from the agent shell, turns Tailscale Funnel on and off, and stops a review at its expiry through a watchdog. The review token is never written to a file
 - `live-app-review` proxy features: JSON mocks with path patterns and tables, read-only mode with `allowWrite`, a 410 page after expiry, a 503 "Review paused" page (not a raw 502), `GET /__review/meta`, a rate-limited `POST /__review/reset`, and an `appVersion` field on comments
 - `live-app-review` and `mockup-review` layer features in frame mode: read-only toast, per-tab notes and highlights, stale-comment actions, a "Reset demo data" button, and a Desktop, Tablet, Mobile viewport selector
-- End-to-end test `live-app-review/scripts/test_e2e.py`, plus `test_proxy.py`, `test_review_cli.py`, `test_layer_frame.py`, and fixtures with a fake `tailscale`
+- Tests for `live-app-review`: `test_browser.py` (layer, proxy in a browser, whole stack), `test_proxy.py`, `test_review_cli.py`, and fixtures with a fake `tailscale` and stub apps
+- Comment layer: empty-space clicks anchor to the nearest element, a panel list that grows with its text with sticky screen headers, the reviewer name asked once, Enter to save, kept drafts, `#comment=<id>` links, a new-comment count, relative times, and reactions (👍 ✅ 👀 ❤️ 🎉 ❓) with an emoji palette. The proxy and the Worker accept a `react` PATCH
+- `review_config.py`: one validator for `review.json`, shared by `review.py` and `review-proxy.py`
 - Opt-in Jev Review wiring (`scripts/install-jev-review.sh`) for Hermes and Codex
 - `docs/jev/` as the single source of truth for the Jev Review loop, install, and harness map
+
+### Changed
+- `review-proxy.py` takes `--config review.json` only. The flags `--review-dir`, `--route`, `--session-config`, `--comments-file`, `--idle-timeout`, `--upstream-timeout`, and `--read-only` are gone
+- `review.py` turns Funnel on and off itself and needs the Tailscale operator. Preflight fails with `run "sudo tailscale set --operator=$USER" once.` The `funnel.mode` "external" setting is gone
+- `mockup-review/scripts/deploy.sh` pins Wrangler to one version instead of `wrangler@latest`
+- `SKILL.md` of both skills is short. The rest moved to `references/`
+
+### Fixed
+- A comment edit in shared mode sent a null `replyId` and the server refused it
 
 ## [0.13.0] - 2026-08-17
 
