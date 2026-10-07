@@ -83,8 +83,9 @@ def _prefill(steps, where):
     for i, st in enumerate(steps):
         w = f"{where}[{i}]"
         if isinstance(st, dict) and "click" in st:
-            _keys(st, ["click", "waitForSelector"], w)
+            _keys(st, ["click", "waitForSelector", "optional"], w)
             _str(st, "click", w + ".", hi=200)
+            _bool(st, "optional", w + ".", False)
         else:
             _keys(st, ["selector", "value", "submit", "delayMs", "waitForSelector"], w)
             _str(st, "selector", w + ".", hi=200)

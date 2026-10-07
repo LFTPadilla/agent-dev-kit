@@ -855,6 +855,9 @@ def run_layer(browser):
         {"id": "none", "title": "None", "src": "/search#/none",
          "prefill": [{"selector": "#client-search", "value": "Quill", "submit": "none"}]},
         {"id": "gone", "title": "Gone", "src": "/search#/gone", "prefill": [{"selector": "#nope", "value": "x"}]},
+        {"id": "opt", "title": "Optional", "src": "/search#/opt",
+         "prefill": [{"click": "#tab-that-appears-after-load", "optional": True},
+                     {"selector": "#client-search", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}]},
     ]
 
     def open_search(stub_, first="plain"):
@@ -929,6 +932,16 @@ def run_layer(browser):
         page.wait_for_timeout(2500)
         log, v1, _v2 = flog(page)
         assert log["enter"] == 0 and v1 == "Quill", (log, v1)
+        ctx.close()
+        s2.close()
+
+    @check("prefill: an optional click on an absent element is skipped at once, and the next steps run")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2, "opt")
+        expect(frame_of(page).locator("#loaded")).to_have_text("Loaded Quillfeather", timeout=8000)
+        expect(page.locator("#cmt-screen-note")).to_be_hidden(timeout=EXPECT_TIMEOUT)
         ctx.close()
         s2.close()
 

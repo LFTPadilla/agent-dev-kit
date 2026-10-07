@@ -110,7 +110,7 @@ Some pages show data only after the reviewer types in a search box. Add `prefill
 
 1. `prefill` is a list of up to 10 steps. They run in order.
 2. A step with `selector` and `value` types the value. `submit` is `Enter` (default), `Tab`, or `none`. `delayMs` (0 to 10000, default 0) is the wait before the submit key. Set it above the debounce time of the app.
-3. A step with `click` clicks the first match. Use it for a tab or a button.
+3. A step with `click` clicks the first match. Use it for a tab or a button. Add `"optional": true` when the element can be absent, for example a tab that exists only after data loads. An optional click with no element is skipped at once. Without `optional`, a missing element stops the whole prefill after 15 s.
 4. `waitForSelector` (optional) makes the step wait, up to 15 s, for an element that proves that the data loaded.
 5. A step first waits up to 15 s for its `selector` or `click` element. The layer then focuses it.
 6. The layer types one character at a time. For each character it sends `keydown`, `keypress`, the native value setter, an `input` event, and `keyup`. React and Reflex accept this. It then sends `change`, waits `delayMs`, and sends the submit key.

@@ -482,7 +482,7 @@
     } catch (e) { /* the document is gone */ }
   }
   // ---- Frame mode: prefill. A screen can fill the app's search box by itself, so the reviewer does not meet an empty page ----
-  // Each step is { selector, value, submit, delayMs, waitForSelector } or { click, waitForSelector }. It runs once each time the reviewer arrives at the screen.
+  // Each step is { selector, value, submit, delayMs, waitForSelector } or { click, waitForSelector, optional }. It runs once each time the reviewer arrives at the screen.
   let pfRun = null, pfMsg = { id: '', text: '' }, synth = false;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   function pfSay(id, text) { pfMsg = { id, text }; updateFrameUi(); }
@@ -521,7 +521,10 @@
     pfSay(s.id, 'Loading sample data…');
     try {
       for (const st of s.prefill) {
-        const sel = String(st.click || st.selector || ''), el = await pfWait(d, sel, run);
+        const sel = String(st.click || st.selector || '');
+        let el = null;
+        if (st.click && st.optional === true) { try { el = d.querySelector(sel); } catch (e) { el = null; } if (!el) continue; }   // an optional click is skipped at once when its element is absent, for example a tab that exists only after data loads
+        else el = await pfWait(d, sel, run);
         if (!live()) return;
         if (!el) { failed = sel; break; }
         if (st.click) {
