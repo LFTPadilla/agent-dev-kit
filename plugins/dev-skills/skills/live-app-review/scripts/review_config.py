@@ -87,7 +87,8 @@ def _prefill(steps, where):
             _str(st, "click", w + ".", hi=200)
             _bool(st, "optional", w + ".", False)
         else:
-            _keys(st, ["selector", "value", "submit", "delayMs", "waitForSelector"], w)
+            _keys(st, ["selector", "value", "submit", "delayMs", "waitForSelector", "keyEvents"], w)
+            _bool(st, "keyEvents", w + ".", False)
             _str(st, "selector", w + ".", hi=200)
             _str(st, "value", w + ".", hi=200)
             if st.get("submit", "Enter") not in ("Enter", "Tab", "none"):

@@ -482,7 +482,7 @@
     } catch (e) { /* the document is gone */ }
   }
   // ---- Frame mode: prefill. A screen can fill the app's search box by itself, so the reviewer does not meet an empty page ----
-  // Each step is { selector, value, submit, delayMs, waitForSelector } or { click, waitForSelector, optional }. It runs once each time the reviewer arrives at the screen.
+  // Each step is { selector, value, submit, delayMs, waitForSelector, keyEvents } or { click, waitForSelector, optional }. It runs once each time the reviewer arrives at the screen.
   let pfRun = null, pfMsg = { id: '', text: '' }, synth = false;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   function pfSay(id, text) { pfMsg = { id, text }; updateFrameUi(); }
@@ -494,17 +494,23 @@
     return null;
   }
   const pfKey = (w, el, type, key, code, kc) => el.dispatchEvent(new w.KeyboardEvent(type, { key, code, keyCode: kc, which: kc, charCode: type === 'keypress' ? kc : 0, bubbles: true, cancelable: true }));
-  async function pfType(w, el, text) { // key events, then an input event with the native setter: React and Reflex ignore a plain el.value = ...
+  async function pfType(w, el, text, keys) { // optional key events around each character. The character goes in with execCommand('insertText'), whose input events the browser marks as real: Reflex ignores input events from the native setter
     const set = Object.getOwnPropertyDescriptor(el.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype, 'value').set;
+    const d = el.ownerDocument;
     el.focus();
+    try { el.select(); } catch (e) {}
+    let exec = true;
     const chars = [...text];
     for (let i = 0; i < chars.length; i++) {
       const ch = chars[i], code = /[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /\d/.test(ch) ? 'Digit' + ch : '', kc = ch.toUpperCase().charCodeAt(0);
-      pfKey(w, el, 'keydown', ch, code, kc);
-      pfKey(w, el, 'keypress', ch, code, kc);
-      set.call(el, chars.slice(0, i + 1).join(''));
-      el.dispatchEvent(new w.InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
-      pfKey(w, el, 'keyup', ch, code, kc);
+      if (keys) { pfKey(w, el, 'keydown', ch, code, kc); pfKey(w, el, 'keypress', ch, code, kc); }   // off by default: an app with an on-key-down handler (Reflex) breaks when every character fires it
+      const want = chars.slice(0, i + 1).join('');
+      if (exec) { try { exec = d.execCommand('insertText', false, ch) && el.value === want; } catch (e) { exec = false; } }
+      if (!exec || el.value !== want) {   // fallback: the native setter and a plain input event (React accepts it)
+        set.call(el, want);
+        el.dispatchEvent(new w.InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+      }
+      if (keys) pfKey(w, el, 'keyup', ch, code, kc);
       await sleep(10);
     }
     el.dispatchEvent(new w.Event('change', { bubbles: true }));
@@ -531,7 +537,7 @@
           synth = true;
           try { el.focus(); for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new w.MouseEvent(t, { bubbles: true, cancelable: true, view: w, button: 0 })); } finally { synth = false; }
         } else {
-          await pfType(w, el, String(st.value == null ? '' : st.value));
+          await pfType(w, el, String(st.value == null ? '' : st.value), st.keyEvents === true);
           await sleep(Math.min(10000, Math.max(0, +st.delayMs || 0)));
           if (!live()) return;
           pfSubmit(w, el, st.submit || 'Enter');

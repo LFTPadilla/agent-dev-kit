@@ -113,9 +113,10 @@ Some pages show data only after the reviewer types in a search box. Add `prefill
 3. A step with `click` clicks the first match. Use it for a tab or a button. Add `"optional": true` when the element can be absent, for example a tab that exists only after data loads. An optional click with no element is skipped at once. Without `optional`, a missing element stops the whole prefill after 15 s.
 4. `waitForSelector` (optional) makes the step wait, up to 15 s, for an element that proves that the data loaded.
 5. A step first waits up to 15 s for its `selector` or `click` element. The layer then focuses it.
-6. The layer types one character at a time. For each character it sends `keydown`, `keypress`, the native value setter, an `input` event, and `keyup`. React and Reflex accept this. It then sends `change`, waits `delayMs`, and sends the submit key.
-7. The prefill runs once each time the reviewer arrives at the screen: a new load in the iframe, a click on the tab, or a client-side move to its `src`. It never runs on a poll. A screen without `prefill` is never touched.
-8. While it runs, the note area shows `Loading sample data…` before the note. When an element never appears, it shows `Sample data did not load (<selector> not found). Reload this tab to try again.`
+6. The layer types one character at a time with `document.execCommand('insertText')`. The browser marks its input events as real, so React and Reflex accept them. When `execCommand` fails, it falls back to the native value setter and an `input` event. It then sends `change`, waits `delayMs`, and sends the submit key.
+7. Set `"keyEvents": true` only for a page that reacts to key events and not to input events. The layer then also sends `keydown`, `keypress` and `keyup` for each character. Leave it off for Reflex: its on-key-down handler runs for every character and the search then fails.
+8. The prefill runs once each time the reviewer arrives at the screen: a new load in the iframe, a click on the tab, or a client-side move to its `src`. It never runs on a poll. A screen without `prefill` is never touched.
+9. While it runs, the note area shows `Loading sample data…` before the note. When an element never appears, it shows `Sample data did not load (<selector> not found). Reload this tab to try again.`
 9. A click step does not open a comment, also in Comment mode.
 10. Keep `value` free of real data. The wrapper sends the whole `prefill` to every reviewer.
 11. `startMode` and `prefill` take effect for a reviewer who has no saved choice. A reviewer who already opened the review keeps their mode.

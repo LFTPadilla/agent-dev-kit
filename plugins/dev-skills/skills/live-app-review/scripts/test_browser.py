@@ -848,7 +848,7 @@ def run_layer(browser):
         {"id": "sx", "title": "Search", "src": "/search#/a", "note": "Open the Churn tab.",
          "prefill": [{"selector": "#client-search", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}]},
         {"id": "keys", "title": "Keys", "src": "/search#/k",
-         "prefill": [{"selector": "#key-search", "value": "Marrowdale", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}]},
+         "prefill": [{"selector": "#key-search", "value": "Marrowdale", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded", "keyEvents": True}]},
         {"id": "brag", "title": "Brag", "src": "/search#/brag",
          "prefill": [{"selector": "#client-search", "value": "Tessellate", "delayMs": 2000, "waitForSelector": "#loaded"},
                      {"click": "#brag-tab", "waitForSelector": "#brag-panel:not([hidden])"}]},
