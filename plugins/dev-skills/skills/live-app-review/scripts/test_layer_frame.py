@@ -618,6 +618,163 @@ def run_all(browser):
         ctx.close()
         s2.close()
 
+    # ---- Empty space: where a hover and a click can land ----
+    def hl_box(page):
+        return page.locator(".cmt-hl").bounding_box()
+
+    def iframe_body(page):
+        return page.evaluate("() => { const r = document.getElementById('cmt-frame').contentDocument.body.getBoundingClientRect(); return {w: r.width, h: r.height}; }")
+
+    @check("empty space: the outline never covers body, and it follows the pointer over one container")
+    def _():
+        ctx = new_ctx()
+        page = open_review(ctx, stub)
+        top = page.evaluate("() => document.getElementById('cmt-frame').getBoundingClientRect().top")
+        body, seen = iframe_body(page), set()
+        for x, y in ((1300, 110), (1300, 150), (1300, 480), (4, 300)):   # between two blocks, right of a narrow box, and the page margin
+            page.mouse.move(x, top + y)
+            page.wait_for_timeout(120)
+            box = hl_box(page)
+            assert box is not None, (x, y)
+            assert box["height"] < body["h"] - 100 and box["width"] < body["w"], f"outline covers body at {x},{y}: {box}"
+            seen.add((round(box["y"]), round(box["height"])))
+        assert len(seen) >= 2, f"the outline did not follow the pointer: {seen}"
+        ctx.close()
+
+    @check("empty space: a click anchors to the nearest element, never to body, and the pin stays on it after a scroll")
+    def _():
+        s2 = Stub()
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        top = page.evaluate("() => document.getElementById('cmt-frame').getBoundingClientRect().top")
+        page.mouse.click(1300, top + 480)
+        pop = page.locator(".cmt-pop")
+        expect(pop).to_be_visible(timeout=EXPECT_TIMEOUT)
+        pop.get_by_placeholder("Your name").fill("Ana")
+        pop.get_by_label("Comment").fill("Empty area")
+        pop.get_by_role("button", name="Save").click()
+        for _ in range(40):
+            if s2.posts:
+                break
+            page.wait_for_timeout(100)
+        body = s2.posts[0][1]
+        assert body["path"] not in ("", "body", "html"), body
+        assert 0 <= body["fx"] <= 1 and 0 <= body["fy"] <= 1
+        assert not body["where"].startswith("Page"), body
+        el = frame_of(page).locator(body["path"]).bounding_box()
+        pin = page.locator(".cmt-pin").first.bounding_box()
+        cx, cy = pin["x"] + pin["width"] / 2, pin["y"] + pin["height"] / 2
+        assert el["x"] - 2 <= cx <= el["x"] + el["width"] + 2 and el["y"] - 2 <= cy <= el["y"] + el["height"] + 2, (el, cx, cy)
+        page.evaluate("() => document.getElementById('cmt-frame').contentWindow.scrollTo(0, 30)")
+        page.wait_for_timeout(300)
+        pin2 = page.locator(".cmt-pin").first.bounding_box()
+        assert abs((pin["y"] - pin2["y"]) - 30) <= 2, (pin, pin2)   # the pin moved with the element
+        ctx.close()
+        s2.close()
+
+    @check("empty space: the gray area around a small viewport is not the app. No outline, no composer, no comment")
+    def _():
+        s2 = Stub()
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        page.get_by_role("button", name="Mobile").click()
+        page.wait_for_timeout(500)
+        page.mouse.move(100, 400)
+        page.wait_for_timeout(150)
+        assert hl_box(page) is None, "outline on the wrapper page"
+        page.mouse.click(100, 400)
+        page.wait_for_timeout(300)
+        assert page.locator(".cmt-pop").count() == 0 and not s2.posts
+        ctx.close()
+        s2.close()
+
+    @check("empty space: the outline hides when the pointer leaves the iframe, and when the iframe scrolls")
+    def _():
+        ctx = new_ctx()
+        page = open_review(ctx, stub)
+        top = page.evaluate("() => document.getElementById('cmt-frame').getBoundingClientRect().top")
+        page.mouse.move(700, top + 140)
+        page.wait_for_timeout(120)
+        assert hl_box(page) is not None
+        page.evaluate("() => document.getElementById('cmt-frame').contentDocument.body.dispatchEvent(new MouseEvent('mouseout', {bubbles: true, relatedTarget: null}))")
+        expect(page.locator(".cmt-hl")).to_be_hidden(timeout=EXPECT_TIMEOUT)
+        page.mouse.move(700, top + 141)
+        page.wait_for_timeout(120)
+        assert hl_box(page) is not None
+        page.evaluate("() => document.getElementById('cmt-frame').contentWindow.scrollTo(0, 40)")
+        expect(page.locator(".cmt-hl")).to_be_hidden(timeout=EXPECT_TIMEOUT)
+        ctx.close()
+
+    # ---- Panel list at 340 px and at a 375 px viewport ----
+    LONG = "When the CPM submits the rematch request the EMS does not show the new status until the page reloads and then the whole plan is shown again. " * 3
+    WHERE = "Maria Fernanda de los Angeles Rodriguez Hernandez Castellanos › Request overview of the rematch"
+
+    def panel_stub():
+        s2 = Stub()
+        s2.comments = [seed("aaaa1", n=1, text=LONG, where=WHERE, replies=[{"id": "r1r1", "author": "Ben", "text": "Seen", "createdAt": "2026-10-02T10:00:00.000Z"}] * 2),
+                       seed("bbbb2", n=2, text="Short one", where="Fixture shop", resolved=True),
+                       seed("cccc3", n=1, screen="path:/orders", path="#orders-title", text=LONG, where="Orders"),
+                       seed("dddd4", n=2, screen="path:/orders", path="#orders-text", text="Second on orders", where="Orders")]
+        return s2
+
+    for vw in (1440, 375):
+        @check(f"panel at {vw} px: items grow with their text, never overlap, and a long where label stays on one line")
+        def _(vw=vw):
+            s2 = panel_stub()
+            ctx = browser.new_context(viewport={"width": vw, "height": 900})
+            page = open_review(ctx, s2)
+            page.get_by_role("button", name=re.compile(r"^Comments \(\d+\)$")).click()
+            page.get_by_role("button", name=re.compile(r"^All \(")).click()
+            expect(page.locator(".cmt-item")).to_have_count(4, timeout=EXPECT_TIMEOUT)
+            assert page.locator(".cmt-panel").bounding_box()["width"] == (340 if vw > 600 else vw)
+            rows = page.evaluate("""() => [...document.querySelectorAll('.cmt-item')].map(e => {
+              const j = e.querySelector('.cmt-ijump'), t = e.querySelector('.cmt-itext'), w = e.querySelector('.cmt-where'), r = e.getBoundingClientRect();
+              return {top: r.top, bottom: r.bottom, cut: j.scrollHeight > j.clientHeight + 1, lines: Math.round(t.clientHeight / parseFloat(getComputedStyle(t).lineHeight)),
+                      whereH: w.getBoundingClientRect().height, whereTitle: w.title, ellipsis: getComputedStyle(w).textOverflow, meta: e.querySelector('.cmt-imeta').innerText}; })""")
+            assert not any(r["cut"] for r in rows), rows
+            assert all(a["bottom"] <= b["top"] for a, b in zip(rows, rows[1:])), "items overlap"
+            assert max(r["lines"] for r in rows) <= 3
+            assert all(r["whereH"] < 22 and r["ellipsis"] == "ellipsis" for r in rows), rows
+            assert rows[0]["whereTitle"] == WHERE
+            assert "Ana" in rows[0]["meta"] and "2 replies" in rows[0]["meta"], rows[0]["meta"]
+            assert "Resolved" in rows[1]["meta"]
+            ctx.close()
+            s2.close()
+
+    @check("panel: long text is clamped with Show more. The toggle shows the whole text. Short text has no toggle")
+    def _():
+        s2 = panel_stub()
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        page.get_by_role("button", name=re.compile(r"^Comments \(\d+\)$")).click()
+        page.get_by_role("button", name=re.compile(r"^All \(")).click()
+        items = page.locator(".cmt-item")
+        expect(items).to_have_count(4, timeout=EXPECT_TIMEOUT)
+        expect(items.nth(0).get_by_role("button", name="Show more")).to_be_visible()
+        expect(items.nth(1).get_by_role("button", name="Show more")).to_be_hidden()
+        assert items.nth(0).locator(".cmt-itext").evaluate("e => e.scrollHeight > e.clientHeight + 1")
+        items.nth(0).get_by_role("button", name="Show more").click()
+        assert items.nth(0).locator(".cmt-itext").evaluate("e => e.scrollHeight <= e.clientHeight + 1")
+        expect(items.nth(0).get_by_role("button", name="Show less")).to_be_visible()
+        items.nth(0).locator(".cmt-ijump").click()   # the thread view shows all of it
+        expect(page.locator(".cmt-pop .cmt-text").first).to_have_text(LONG, timeout=EXPECT_TIMEOUT)
+        ctx.close()
+        s2.close()
+
+    @check("panel: items sit under one sticky header per screen, and numbers count inside the group")
+    def _():
+        s2 = panel_stub()
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        page.get_by_role("button", name=re.compile(r"^Comments \(\d+\)$")).click()
+        page.get_by_role("button", name=re.compile(r"^All \(")).click()
+        expect(page.locator(".cmt-gh")).to_have_text(["Home", "Orders"], timeout=EXPECT_TIMEOUT)
+        assert page.locator(".cmt-gh").first.evaluate("e => getComputedStyle(e).position") == "sticky"
+        groups = page.evaluate("() => [...document.querySelectorAll('.cmt-grp')].map(g => [...g.querySelectorAll('.cmt-item b')].map(b => b.textContent))")
+        assert groups == [["#1", "#2"], ["#1", "#2"]], groups
+        ctx.close()
+        s2.close()
+
     # ---- Static mockup mode ----
     @check("static mockup: the new frame-mode UI does not exist and window.cmt stays the same")
     def _():

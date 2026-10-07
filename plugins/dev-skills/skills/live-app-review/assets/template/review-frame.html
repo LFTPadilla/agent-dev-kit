@@ -73,7 +73,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 .cmt-btn{min-height:36px;padding:0 12px;border:1px solid #d4d4d8;border-radius:8px;background:#fff;color:#18181b;font:500 14px system-ui,sans-serif}
 .cmt-btn:hover{background:#f4f4f5}
 .cmt-sm{min-height:36px;padding:0 10px;font-size:13px}
-.cmt-btn:focus-visible,.cmt-pin:focus-visible,.cmt-item:focus-visible,.cmt-tab:focus-visible,.cmt-ui textarea:focus-visible,.cmt-ui input:focus-visible,.cmt-ui select:focus-visible,.cmt-pop:focus-visible{outline:2px solid #18181b;outline-offset:2px}
+.cmt-btn:focus-visible,.cmt-pin:focus-visible,.cmt-ijump:focus-visible,.cmt-more:focus-visible,.cmt-tab:focus-visible,.cmt-ui textarea:focus-visible,.cmt-ui input:focus-visible,.cmt-ui select:focus-visible,.cmt-pop:focus-visible{outline:2px solid #18181b;outline-offset:2px}
 .cmt-seggrp{display:flex}
 .cmt-seggrp .cmt-btn{border-radius:0}
 .cmt-seggrp .cmt-btn:first-child{border-radius:8px 0 0 8px}
@@ -82,7 +82,7 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 .cmt-primary{background:#155dfc;border-color:#155dfc;color:#fff}
 .cmt-primary:hover{background:#1447e6}
 .cmt-pin{position:absolute;z-index:2147483000;width:30px;height:30px;margin:-15px 0 0 -15px;padding:0;border-radius:50%;border:2px solid #fff;background:#155dfc;color:#fff;font:700 12px system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.35)}
-.cmt-pin::after{content:"";position:absolute;inset:-4px}
+.cmt-pin::after{content:"";position:absolute;inset:-8px}
 .cmt-pin.cmt-done{background:#a1a1aa}
 .cmt-pin.cmt-old{border-style:dashed}
 .cmt-pop{position:absolute;z-index:2147483200;width:300px;max-width:calc(100vw - 16px);max-height:70vh;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#fff;border:1px solid #d4d4d8;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-size:14px;color:#18181b}
@@ -98,12 +98,32 @@ cmt-tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:21474
 .cmt-panel{position:fixed;top:0;right:0;bottom:0;width:340px;max-width:100%;z-index:2147483100;display:none;flex-direction:column;background:#fff;border-left:1px solid #d4d4d8;box-shadow:-8px 0 24px rgba(0,0,0,.12);color:#18181b;font-size:14px}
 .cmt-panel.cmt-open{display:flex}
 .cmt-phead{display:flex;flex-direction:column;gap:8px;padding:12px;border-bottom:1px solid #e4e4e7}
-.cmt-list{flex:1;overflow-y:auto;padding:12px 12px 130px;display:flex;flex-direction:column;gap:8px}
-.cmt-item{display:block;width:100%;min-height:36px;padding:10px;text-align:left;border:1px solid #e4e4e7;border-radius:8px;background:#fff;color:#18181b;font:14px/1.35 system-ui,sans-serif}
+.cmt-list{flex:1;overflow-y:auto;padding:0 12px 130px;display:flex;flex-direction:column;gap:8px}
+.cmt-grp{display:flex;flex-direction:column;gap:8px}
+.cmt-gh{position:sticky;top:0;z-index:1;margin:0;padding:10px 0 6px;background:#fff;border-bottom:1px solid #e4e4e7;font:700 13px system-ui,sans-serif;color:#18181b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmt-item{flex:none;display:flex;flex-direction:column;min-width:0;border:1px solid #e4e4e7;border-radius:8px;background:#fff;color:#18181b;font:14px/1.35 system-ui,sans-serif}
 .cmt-item.cmt-done{background:#f4f4f5;color:#71717b}
-.cmt-item.cmt-cur{border-color:#155dfc}
-.cmt-where{display:block;margin:2px 0;font-size:12px;color:#52525c}
-.cmt-itext{display:block;overflow-wrap:anywhere}
+.cmt-item.cmt-cur{border-color:#155dfc;box-shadow:inset 0 0 0 1px #155dfc}
+.cmt-ijump{display:block;width:100%;min-height:36px;padding:10px;border:0;border-radius:8px;background:none;color:inherit;text-align:left;font:inherit}
+.cmt-ihead{display:flex;gap:6px;min-width:0}
+.cmt-where{flex:1;min-width:0;font-size:12px;color:#52525c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmt-itext{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;margin:2px 0;overflow-wrap:anywhere}
+.cmt-exp .cmt-itext{display:block}
+.cmt-imeta{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;font-size:12px;color:#52525c}
+.cmt-au{max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.cmt-more{align-self:flex-start;margin:0 10px 8px}
+.cmt-nm{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmt-new{padding:2px 8px;border-radius:10px;background:#155dfc;color:#fff;font-size:12px;font-weight:700}
+.cmt-new[hidden]{display:none}
+.cmt-react{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin:2px 0}
+.cmt-chip{min-height:28px;padding:0 8px;border:1px solid #d4d4d8;border-radius:14px;background:#fff;color:#18181b;font:13px system-ui,sans-serif}
+.cmt-chip[aria-pressed=true]{background:#e8efff;border-color:#155dfc;color:#1447e6}
+.cmt-chip:disabled{opacity:.6}
+.cmt-chip:focus-visible{outline:2px solid #18181b;outline-offset:2px}
+.cmt-palette{display:flex;flex-wrap:wrap;gap:2px}
+.cmt-palette[hidden]{display:none}
+.cmt-palette .cmt-chip{border-color:transparent;font-size:16px}
+.cmt-rx{font-size:12px}
 .cmt-tag{display:inline-block;margin:4px 6px 0 0;font-size:12px;font-style:normal;color:#52525c}
 .cmt-empty{margin:0;color:#52525c}
 .cmt-btn[hidden]{display:none}
@@ -127,7 +147,9 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   const FRAME = !!CFG.frame, API = CFG.apiBase || './api/comments';   // frame mode: the app under review runs in an iframe of the same origin
   const KEY = 'cmt:' + PROJECT + ':v2', HKEY = 'cmt:' + PROJECT + ':hw', PKEY = 'cmt:' + PROJECT + ':prefs', QKEY = 'cmt:' + PROJECT + ':q';
   const RKEY = new URLSearchParams(location.search).get('k') || '';
-  const LIM = { text: 4000, author: 80, where: 200, path: 1000 };
+  const LIM = { text: 4000, author: 80, where: 200, path: 1000, reactors: 50 };
+  const REACTIONS = ['👍', '✅', '👀', '❤️', '🎉', '❓'];   // a fixed set, the same list as the Worker and the proxy
+  const PALETTE = REACTIONS.concat(['😀', '🙏', '🔥', '⚠️']);   // emoji that the text button can insert
   let storageOk = true;
   const read = (k, def) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch (e) { storageOk = false; return def; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { storageOk = false; } };
@@ -137,15 +159,25 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   const num = v => (Number.isFinite(+v) ? +v : 0);
   const date = v => (v && !isNaN(Date.parse(v)) ? new Date(v).toISOString() : new Date().toISOString());
   const okId = v => typeof v === 'string' && /^[a-z0-9]{4,40}$/.test(v);
+  function cleanReactions(v) { // { emoji: [names] }: only the fixed set, unique names, no empty list
+    const out = {};
+    for (const e of REACTIONS) {
+      const l = [...new Set((v && Array.isArray(v[e]) ? v[e] : []).map(n => str(n, LIM.author)).filter(Boolean))].slice(0, LIM.reactors);
+      if (l.length) out[e] = l;
+    }
+    return out;
+  }
+  const withRx = v => { const rx = cleanReactions(v); return Object.keys(rx).length ? { reactions: rx } : {}; };
   function cleanReply(r) {
     if (!r || !okId(r.id) || !String(r.text == null ? '' : r.text).trim()) return null;
-    return { id: r.id, author: str(r.author || 'anonymous', LIM.author), text: str(r.text, LIM.text), createdAt: date(r.createdAt) };
+    return { id: r.id, author: str(r.author || 'anonymous', LIM.author), text: str(r.text, LIM.text), createdAt: date(r.createdAt), ...withRx(r.reactions) };
   }
   function clean(c) {
     if (!c || !okId(c.id) || !String(c.text == null ? '' : c.text).trim()) return null;
     return { id: c.id, n: Number.isInteger(c.n) && c.n > 0 ? c.n : 0, screen: str(c.screen || 'main', 64), version: str(c.version || 'v1', 20), path: str(c.path, LIM.path),
       fx: num(c.fx), fy: num(c.fy), pageX: num(c.pageX), pageY: num(c.pageY), where: str(c.where, LIM.where),
       text: str(c.text, LIM.text), author: str(c.author || 'anonymous', LIM.author), createdAt: date(c.createdAt), resolved: !!c.resolved,
+      ...withRx(c.reactions),
       ...(c.appVersion ? { appVersion: str(c.appVersion, 40) } : {}),   // version of the app under review. Only frame mode sets it
       replies: (Array.isArray(c.replies) ? c.replies : []).map(cleanReply).filter(Boolean) };
   }
@@ -175,12 +207,16 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   if (!prefs || typeof prefs !== 'object') prefs = {};
   let showHint = !prefs.seen;
   prefs.seen = true;
+  let lastSeen = prefs.lastSeen || new Date().toISOString();   // the last time this reviewer opened the panel. Newer comments of other people count as new
+  prefs.lastSeen = lastSeen;
   prefs.mode = prefs.mode || 'comment';
   write(PKEY, prefs);
   let mode = '', syncMsg = '', statusMsg = '', busy = false;       // mode: '' until detected, then 'local' or 'shared'
   let filter = 'open', viewVer = VERSION, nums = {};
   let openId = null, editing = null, pop = null, popPt = null;
   const drafts = {};
+  let lostDraft = '', hashDone = false, ready = !FRAME;   // lostDraft: unsent composer text that a click elsewhere or Esc closed. ready: the first screen is loaded (hash links wait for it)
+  const expanded = new Set();
   let meta = null;   // answer of /__review/meta (frame mode), or null
   // The app version that comments carry. A comment is stale when it names another version and is still open.
   const metaVer = () => (FRAME && meta && typeof meta.version === 'string' && /^[A-Za-z0-9._+-]{1,40}$/.test(meta.version) ? meta.version : '');
@@ -198,7 +234,9 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   const srcPath = s => { try { return routeOf(new URL(s, location.href)); } catch (e) { return s; } };
   const screenOf = id => screens.find(s => s.id === id || (FRAME && pathId(srcPath(s.src)) === id));
   const screenTitle = id => (screenOf(id) || { title: id === 'main' ? 'Page' : FRAME && id.startsWith('path:') ? id.slice(5) : id }).title;
-  const hashScreen = () => { const m = /[#&]screen=([^&]+)/.exec(location.hash); return m ? decodeURIComponent(m[1]) : ''; };
+  const hashParam = k => { const m = new RegExp('[#&]' + k + '=([^&]+)').exec(location.hash); return m ? decodeURIComponent(m[1]) : ''; };
+  const hashScreen = () => hashParam('screen');
+  const LINK = hashParam('comment');   // read once: showing a screen rewrites the hash
   let screen = screens.some(s => s.id === hashScreen()) ? hashScreen() : screens.length ? screens[0].id : 'main';
 
   // Tiny DOM helper. Names that are DOM properties are set as properties, the rest as attributes.
@@ -210,7 +248,9 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   };
   const btn = (t, fn, cls) => h('button', { type: 'button', className: 'cmt-btn ' + (cls || ''), onclick: fn }, t);
   const fmt = s => new Date(s).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
-  const txt = n => (n.textContent || '').replace(/\s+/g, ' ').trim();
+  const txt = n => ((n.innerText || n.textContent) || '').replace(/\s+/g, ' ').trim();   // innerText keeps the space between two inline links
+  const ago = s => { const m = Math.round((Date.now() - Date.parse(s)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : m < 43200 ? Math.round(m / 1440) + ' d ago' : fmt(s); };
+  const when = s => h('time', { dateTime: s, title: fmt(s) }, ago(s));   // relative time, full date on hover
   const oneLine = s => s.replace(/\s*\n\s*/g, ' ');
   const isEl = n => !!n && n.nodeType === 1;   // instanceof Element fails for nodes of the iframe
   const frameEl = FRAME ? document.getElementById('cmt-frame') || document.querySelector('iframe') : null;
@@ -269,7 +309,15 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     if (op.t === 'reply') { if (!c.replies.some(r => r.id === op.r.id)) c.replies.push(op.r); }
     else if (op.t === 'edit') { const t = op.rid ? c.replies.find(r => r.id === op.rid) : c; if (t) t.text = op.text; }
     else if (op.t === 'resolve') c.resolved = op.resolved;
+    else if (op.t === 'react') { const t = op.rid ? c.replies.find(r => r.id === op.rid) : c; if (t) setReaction(t, op.emoji, op.name, op.on); }
     else if (op.t === 'del') { if (op.rid) c.replies = c.replies.filter(r => r.id !== op.rid); else items = items.filter(i => i !== c); }
+  }
+  function setReaction(t, e, name, on) { // idempotent: "on" is the wanted state, so a replayed operation changes nothing
+    const l = ((t.reactions || {})[e] || []).filter(n => n !== name);
+    if (on) l.push(name);
+    const rx = Object.assign({}, t.reactions, { [e]: l.slice(-LIM.reactors) });
+    if (!l.length) delete rx[e];
+    if (Object.keys(rx).length) t.reactions = rx; else delete t.reactions;
   }
   function run(op) {
     apply(op);
@@ -282,8 +330,9 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     const base = { project: PROJECT };
     if (op.t === 'add') { const b = Object.assign(base, op.c, { type: 'comment' }); if (!b.appVersion) delete b.appVersion; return ['POST', '', b]; }   // the Worker rejects unknown keys
     if (op.t === 'reply') return ['POST', '', Object.assign(base, op.r, { type: 'reply', commentId: op.cid })];
-    if (op.t === 'edit') return ['PATCH', '', Object.assign(base, { id: op.cid, replyId: op.rid, text: op.text, author: op.author })];
+    if (op.t === 'edit') return ['PATCH', '', Object.assign(base, { id: op.cid, text: op.text, author: op.author }, op.rid ? { replyId: op.rid } : {})];   // a null replyId would name a reply that does not exist
     if (op.t === 'resolve') return ['PATCH', '', Object.assign(base, { id: op.cid, resolved: op.resolved, author: op.author })];
+    if (op.t === 'react') return ['PATCH', '', Object.assign(base, { id: op.cid, react: op.emoji, on: op.on, author: op.name }, op.rid ? { replyId: op.rid } : {})];
     const q = new URLSearchParams({ id: op.cid, author: op.author || '' });
     if (op.rid) q.set('replyId', op.rid);
     return ['DELETE', '&' + q, null];
@@ -328,6 +377,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
           backfill(items);
           items.forEach(used);
           if (JSON.stringify(items) !== before) { save(); render(); }
+          openFromHash();
         }
       }
       updateStatus(queue.length ? 'Syncing…' : syncMsg || 'Synced');
@@ -378,27 +428,48 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   if (bReset) { bReset.id = 'cmt-reset'; bReset.hidden = true; }
   const screenNote = FRAME ? h('div', { id: 'cmt-screen-note', className: 'cmt-screen-note cmt-ui', role: 'note', hidden: true }) : null;
   const toastEl = FRAME ? h('div', { id: 'cmt-toast', className: 'cmt-toast cmt-ui', role: 'status', 'aria-live': 'polite' }) : null;
+  // The name is asked once, in the first composer. After that the toolbar shows it, and the pencil edits it in place.
+  const nameBtn = btn('', () => editName(), 'cmt-sm cmt-nm');
+  const newBadge = h('span', { className: 'cmt-new', role: 'status', hidden: true });
+  const updateName = () => { nameBtn.textContent = prefs.name ? 'Commenting as ' + prefs.name + ' ✎' : 'Set your name ✎'; nameBtn.title = 'Change your name. Old comments keep the name they were written with.'; };
+  function editName() {
+    const inp = h('input', { type: 'text', maxLength: LIM.author, placeholder: 'Your name', 'aria-label': 'Your name', value: prefs.name || '' });
+    let done = false;
+    const end = ok => {
+      if (done) return;
+      done = true;
+      const v = inp.value.trim();
+      if (ok && v) { prefs.name = v; write(PKEY, prefs); }
+      inp.replaceWith(nameBtn);
+      updateName();
+      render();
+      nameBtn.focus({ preventScroll: true });
+    };
+    inp.onkeydown = e => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(e.key === 'Enter'); } };
+    inp.onblur = () => end(true);
+    nameBtn.replaceWith(inp);
+    inp.focus();
+    inp.select();
+  }
   const bar = h('div', { className: 'cmt-bar', role: 'toolbar', 'aria-label': 'Review comments' }, banner, note,
     h('div', { className: 'cmt-seggrp', role: 'group', 'aria-label': 'Mode' }, bBrowse, bComment), bCount,
     FRAME ? btn('Page comment', () => pageComment(), '') : '', bHl || '', vpGrp || '', bReset || '',
-    btn('Copy as Markdown', e => copyMarkdown(e.currentTarget), 'cmt-primary cmt-wide'), statusEl);
+    btn('Copy as Markdown', e => copyText(e.currentTarget, exportMarkdown()), 'cmt-primary cmt-wide'), newBadge, nameBtn, statusEl);
   const filterBtns = ['open', 'resolved', 'all'].map(f => btn(f, () => { filter = f; render(); }, 'cmt-seg'));
   const verSel = h('select', { 'aria-label': 'Version', onchange: () => { viewVer = verSel.value; render(); } });
-  const nameIn = h('input', { type: 'text', maxLength: LIM.author, placeholder: 'Your name', 'aria-label': 'Your name', value: prefs.name || '',
-    onchange: () => { prefs.name = nameIn.value.trim(); write(PKEY, prefs); render(); } });
   const fileIn = h('input', { type: 'file', accept: 'application/json,.json', hidden: true, onchange: () => importFile(fileIn) });
   const panel = h('aside', { id: 'cmt-panel', className: 'cmt-panel', 'aria-label': 'Comments' },
     h('div', { className: 'cmt-phead' },
       h('div', { className: 'cmt-row' }, h('strong', { className: 'cmt-sp' }, 'Comments'), btn('Close', () => togglePanel(false))),
       CFG.reviewNote ? h('div', { className: 'cmt-meta' }, CFG.reviewNote) : '',
-      h('div', { className: 'cmt-row' }, verSel, nameIn),
+      h('div', { className: 'cmt-row' }, verSel),
       h('div', { className: 'cmt-seggrp', role: 'group', 'aria-label': 'Filter' }, ...filterBtns),
-      h('div', { className: 'cmt-row' }, btn('Copy as Markdown', e => copyMarkdown(e.currentTarget), 'cmt-sm'),
+      h('div', { className: 'cmt-row' }, btn('Copy as Markdown', e => copyText(e.currentTarget, exportMarkdown()), 'cmt-sm'),
         btn('Download JSON', downloadJSON, 'cmt-sm'), btn('Import JSON', () => fileIn.click(), 'cmt-sm'), fileIn)), list);
   const tabs = h('cmt-tabs', { className: 'cmt-ui', role: 'tablist', 'aria-label': 'Screens' },
     ...screens.map(s => h('button', { type: 'button', className: 'cmt-tab', role: 'tab', 'data-id': s.id, onclick: () => showScreen(s.id, true) }, s.title)));
 
-  function setMode(m) { prefs.mode = m; write(PKEY, prefs); closePop(); hl.style.display = 'none'; syncMode(); }
+  function setMode(m) { prefs.mode = m; write(PKEY, prefs); closePop(); hideHl(); syncMode(); }
   function syncMode() {
     const on = prefs.mode === 'comment';
     document.documentElement.classList.toggle('cmt-on', on);
@@ -407,7 +478,12 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     bBrowse.setAttribute('aria-pressed', !on);
     updateNote();
   }
-  function togglePanel(force) { bCount.setAttribute('aria-expanded', panel.classList.toggle('cmt-open', force)); }
+  function togglePanel(force) {
+    bCount.setAttribute('aria-expanded', panel.classList.toggle('cmt-open', force));
+    lastSeen = prefs.lastSeen = new Date().toISOString();   // opening or closing the panel marks everything as seen
+    write(PKEY, prefs);
+    render();
+  }
   function updateNote() {
     note.textContent = !storageOk && mode !== 'shared' ? 'Not saved: browser storage is blocked. Comments stay in this tab only. Use Copy as Markdown before you leave.'
       : showHint && prefs.mode === 'comment' ? 'Comment mode is on. Click anything to comment. Press C for Browse mode.' + (CFG.reviewNote ? ' ' + CFG.reviewNote : '')
@@ -475,11 +551,10 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     if (boundObs) boundObs.disconnect();
     boundDoc = d;
     const w = d.defaultView;
-    for (const [t, f] of [['mouseover', onOver], ['click', onClick], ['submit', onSubmit], ['keydown', onKey]]) w.addEventListener(t, f, true);
-    w.addEventListener('scroll', relayout, true);
+    for (const [t, f] of [['mousemove', onMove], ['mouseout', onOut], ['click', onClick], ['submit', onSubmit], ['keydown', onKey]]) w.addEventListener(t, f, true);
+    w.addEventListener('scroll', () => { hideHl(); relayout(); }, true);   // the outline would stay where the element was
     w.addEventListener('resize', relayout);
     watchWrites(w);
-    d.documentElement.addEventListener('mouseleave', () => { hl.style.display = 'none'; });
     const st = d.createElement('style');
     st.textContent = 'html.cmt-on *{cursor:crosshair!important}';
     (d.head || d.documentElement).append(st);
@@ -602,18 +677,20 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   }
 
   // ---- Popover: composer for a new comment, or a thread ----
-  function closePop() { if (pop) pop.remove(); pop = popPt = openId = editing = null; }
+  function keepDraft() { if (pop && pop._ta && pop._ta.value.trim()) lostDraft = pop._ta.value; if (pop) pop._ta = null; }   // a composer that closes with text keeps it for the next one
+  function closePop(discard) { if (!discard) keepDraft(); if (pop) pop.remove(); pop = popPt = openId = editing = null; }
   function placePop() {
     if (!pop) return;
     const p = popPt() || { x: scrollX + innerWidth / 2 - 126, y: scrollY + innerHeight / 3 };
-    const w = pop.offsetWidth, ht = pop.offsetHeight, vw = document.documentElement.clientWidth;
+    const w = pop.offsetWidth, ht = pop.offsetHeight, vw = document.documentElement.clientWidth, floor = scrollY + innerHeight - bar.offsetHeight - 20;
     const left = Math.min(Math.max(p.x - 14, scrollX + 8), scrollX + vw - w - 8);
     let top = p.y + 18;
-    if (top + ht > scrollY + innerHeight - bar.offsetHeight - 20) top = p.y - 18 - ht;
+    if (top + ht > floor) top = p.y - 18 - ht;
     pop.style.left = left + 'px';
-    pop.style.top = Math.max(top, scrollY + 8) + 'px';
+    pop.style.top = Math.max(Math.min(top, floor - ht), scrollY + 8) + 'px';   // always inside the window, also when the pin is out of view
   }
   function setPop(label, kids, getPt) {
+    keepDraft();
     if (pop) pop.remove();
     popPt = getPt;
     pop = h('div', { className: 'cmt-pop', role: 'dialog', 'aria-label': label, tabIndex: -1 }, ...kids);
@@ -621,8 +698,13 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     placePop();
     return pop;
   }
+  // Enter saves, Shift+Enter adds a line, Ctrl or Cmd+Enter also saves. Enter during text composition (IME) is left alone.
+  const enterSaves = fn => e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.target.matches('textarea,input')) { e.preventDefault(); fn(); } };
   function composer(draft) {
-    const ta = h('textarea', { rows: 3, placeholder: 'Write a comment', 'aria-label': 'Comment', maxLength: LIM.text });
+    keepDraft();   // a click elsewhere replaces an open composer: its text moves to the new one
+    const ta = h('textarea', { rows: 3, placeholder: 'Write a comment', 'aria-label': 'Comment', maxLength: LIM.text, value: lostDraft });
+    const back = !!lostDraft;
+    lostDraft = '';
     const nm = prefs.name ? null : h('input', { type: 'text', placeholder: 'Your name', maxLength: LIM.author, 'aria-label': 'Your name' });
     let saving = false;
     const save = async () => {
@@ -630,29 +712,57 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
       const text = ta.value.trim();
       if (nm && !nm.value.trim()) return nm.focus();
       if (!text) return ta.focus();
-      if (nm) { prefs.name = nm.value.trim(); nameIn.value = prefs.name; write(PKEY, prefs); }
+      if (nm) { prefs.name = nm.value.trim(); write(PKEY, prefs); updateName(); }
       saving = true;
       if (FRAME) await loadMeta();   // the app may have a new version since the last refresh. Stamp the comment with the current one
       const c = clean(Object.assign({ id: newId(), text, author: prefs.name, screen, version: VERSION, appVersion: metaVer(), replies: [] }, draft));
-      closePop();
+      closePop(true);
       run({ t: 'add', c });
       openId = c.id;
       renderPop();
     };
-    const p = setPop('New comment', [nm, ta, h('div', { className: 'cmt-row' }, btn('Save', save, 'cmt-primary'), btn('Cancel', closePop))].filter(Boolean), () => pt(draft));
-    p.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } };
+    const [emo, pal] = emojiBtn(ta);
+    const p = setPop('New comment', [back ? h('div', { className: 'cmt-meta' }, 'Your unsent text is back.') : '', nm, ta, h('div', { className: 'cmt-row' }, btn('Save', save, 'cmt-primary'), btn('Cancel', () => closePop(true)), emo,
+      h('span', { className: 'cmt-meta' }, 'Enter saves. Shift+Enter adds a line.')), pal].filter(Boolean), () => pt(draft));
+    p._ta = ta;
+    p.onkeydown = enterSaves(save);
     (nm || ta).focus({ preventScroll: true });
+  }
+  let reactPick = null;   // id of the entry whose reaction palette is open
+  function react(c, r, e, on) {
+    reactPick = null;
+    if (!prefs.name) { note.textContent = 'Type your name in the toolbar, then react again.'; return editName(); }
+    run({ t: 'react', cid: c.id, rid: r && r.id, emoji: e, on, name: prefs.name });
+  }
+  function reactRow(c, r, ro) { // chips with counts under a comment or reply. The title of a chip lists the names
+    const it = r || c, mine = e => ((it.reactions || {})[e] || []).includes(prefs.name);
+    const chips = REACTIONS.filter(e => (it.reactions || {})[e]).map(e => h('button', { type: 'button', className: 'cmt-chip', disabled: ro, 'aria-pressed': mine(e), title: it.reactions[e].join(', '),
+      'aria-label': e + ' ' + it.reactions[e].length + ': ' + it.reactions[e].join(', '), onclick: () => react(c, r, e, !mine(e)) }, e + ' ' + it.reactions[e].length));
+    const add = ro ? '' : h('button', { type: 'button', className: 'cmt-chip cmt-add', title: 'Add reaction', 'aria-label': 'Add reaction', onclick: () => { reactPick = reactPick === it.id ? null : it.id; renderPop(); } }, '☺ +');
+    const pal = reactPick === it.id ? h('div', { className: 'cmt-palette', role: 'group', 'aria-label': 'Reactions' },
+      ...REACTIONS.map(e => h('button', { type: 'button', className: 'cmt-chip', 'aria-label': 'React ' + e, onclick: () => react(c, r, e, !mine(e)) }, e))) : '';
+    return h('div', { className: 'cmt-react' }, ...chips, add, pal);
+  }
+  function emojiBtn(ta) { // a button that opens a small palette. A click inserts the emoji at the cursor
+    const pal = h('div', { className: 'cmt-palette', hidden: true, role: 'group', 'aria-label': 'Emoji' }, ...PALETTE.map(e => h('button', { type: 'button', className: 'cmt-chip', 'aria-label': 'Insert ' + e,
+      onclick: () => { ta.setRangeText(e, ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); ta.focus({ preventScroll: true }); } }, e)));
+    const tog = btn('😀', () => { pal.hidden = !pal.hidden; tog.setAttribute('aria-expanded', !pal.hidden); }, 'cmt-sm cmt-emo');
+    tog.setAttribute('aria-label', 'Add emoji');
+    tog.setAttribute('aria-expanded', 'false');
+    return [tog, pal];
   }
   function entry(c, r, ro) { // one comment or reply, with Edit and Delete for the author
     const it = r || c, id = it.id, own = !ro && !!prefs.name && it.author === prefs.name;
     if (editing === id) {
       const ta = h('textarea', { rows: 3, value: it.text, 'aria-label': 'Edit text', maxLength: LIM.text });
       const saveEdit = () => { const t = ta.value.trim(); if (!t) return ta.focus(); editing = null; run({ t: 'edit', cid: c.id, rid: r && r.id, text: t, author: it.author }); };
+      ta.onkeydown = enterSaves(saveEdit);
       return h('div', { className: 'cmt-entry' }, ta, h('div', { className: 'cmt-row' }, btn('Save', saveEdit, 'cmt-primary'), btn('Cancel', () => { editing = null; renderPop(); })));
     }
     return h('div', { className: 'cmt-entry' + (r ? ' cmt-reply' : '') },
-      h('div', { className: 'cmt-meta' }, h('b', {}, it.author), ' · ' + fmt(it.createdAt)),
+      h('div', { className: 'cmt-meta' }, h('b', {}, it.author), ' · ', when(it.createdAt)),
       h('p', { className: 'cmt-text' }, it.text),
+      reactRow(c, r, ro),
       own ? h('div', { className: 'cmt-row' }, btn('Edit', () => { editing = id; renderPop(); }, 'cmt-sm'),
         btn('Delete', () => run({ t: 'del', cid: c.id, rid: r && r.id, author: it.author }), 'cmt-sm')) : '');
   }
@@ -665,7 +775,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     const nm = prefs.name ? null : h('input', { type: 'text', placeholder: 'Your name', maxLength: LIM.author, 'aria-label': 'Your name' });
     const post = (text, clearDraft) => { // add a reply. Without a saved name it asks for one first. Returns false then.
       if (nm && !nm.value.trim()) { nm.focus(); return false; }
-      if (nm) { prefs.name = nm.value.trim(); nameIn.value = prefs.name; write(PKEY, prefs); }
+      if (nm) { prefs.name = nm.value.trim(); write(PKEY, prefs); updateName(); }
       if (clearDraft) delete drafts[c.id];
       run({ t: 'reply', cid: c.id, r: cleanReply({ id: newId(), author: prefs.name, text }) });
       return true;
@@ -681,12 +791,12 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
       ...(ro || c.replies.some(r => r.text.startsWith(stillText())) ? [] : [
         btn('Still an issue', () => { post(stillText()); }, 'cmt-sm cmt-still'),
         btn('Resolved in ' + metaVer(), () => { if (post('Resolved in ' + metaVer())) run({ t: 'resolve', cid: c.id, resolved: true, author: prefs.name }); }, 'cmt-sm cmt-fixed')])) : '';
-    ta.onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); reply(); } };
+    ta.onkeydown = enterSaves(reply);
     const head = h('div', { className: 'cmt-row' }, h('b', {}, 'Comment ' + nums[c.id]), h('span', { className: 'cmt-meta cmt-sp' }, (ro ? 'from ' + c.version + ' · ' : '') + (c.resolved ? 'Resolved' : 'Open')),
       ro ? '' : btn(c.resolved ? 'Reopen' : 'Resolve', () => run({ t: 'resolve', cid: c.id, resolved: !c.resolved, author: prefs.name }), 'cmt-sm'),
-      btn('Close', closePop, 'cmt-sm'));
+      btn('Link', e => copyText(e.currentTarget, linkOf(c)), 'cmt-sm'), btn('Close', () => closePop(), 'cmt-sm'));
     const kids = [head, actions, entry(c, null, ro), ...c.replies.map(r => entry(c, r, ro))].filter(Boolean);
-    if (!ro) kids.push(...[nm, ta].filter(Boolean), h('div', { className: 'cmt-row' }, btn('Reply', reply, 'cmt-primary')));
+    if (!ro) { const [emo, pal] = emojiBtn(ta); kids.push(...[nm, ta].filter(Boolean), h('div', { className: 'cmt-row' }, btn('Reply', reply, 'cmt-primary'), emo), pal); }
     const old = pop && pop.dataset.thread === c.id ? pop.scrollTop : 0;
     setPop('Comment ' + nums[c.id], kids, () => pt(c)).dataset.thread = c.id;
     pop.scrollTop = old;
@@ -703,7 +813,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   const screenRank = id => { const i = screens.indexOf(screenOf(id)); return i < 0 ? 999 : i; };
   function ordered() { // comments shown in the panel, also used by [ and ]
     return items.filter(c => inView(c) && (filter === 'all' || (filter === 'resolved') === c.resolved))
-      .sort((a, b) => screenRank(a.screen) - screenRank(b.screen) || (a.version < b.version ? -1 : a.version > b.version ? 1 : 0) || nums[a.id] - nums[b.id]);
+      .sort((a, b) => screenRank(a.screen) - screenRank(b.screen) || (a.screen < b.screen ? -1 : a.screen > b.screen ? 1 : 0) || (a.version < b.version ? -1 : a.version > b.version ? 1 : 0) || nums[a.id] - nums[b.id]);
   }
   function placePins() {
     for (const p of pinsBox.children) { const q = pt(p._c); if (q) { p.style.left = q.x + 'px'; p.style.top = q.y + 'px'; p.hidden = !!q.out; } }
@@ -729,19 +839,53 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
       b.textContent = f[0].toUpperCase() + f.slice(1) + ' (' + n + ')';
       b.setAttribute('aria-pressed', filter === f);
     });
-    const rows = ordered();
-    list.replaceChildren(...rows.map(c => h('button', { type: 'button', className: 'cmt-item' + (c.resolved ? ' cmt-done' : '') + (c.id === openId ? ' cmt-cur' : ''), onclick: () => jump(c) },
-      h('b', {}, '#' + nums[c.id]), h('span', { className: 'cmt-where' }, ((FRAME || screens.length > 1) && !c.where.startsWith(screenTitle(c.screen)) ? screenTitle(c.screen) + ' › ' : '') + c.where),
-      h('span', { className: 'cmt-itext' }, c.text),
-      c.version !== VERSION ? h('em', { className: 'cmt-tag' }, 'from ' + c.version) : '',
-      isStale(c) ? h('em', { className: 'cmt-tag cmt-from' }, 'from ' + c.appVersion) : '',
-      c.resolved ? h('em', { className: 'cmt-tag' }, 'Resolved') : '',
-      c.replies.length ? h('em', { className: 'cmt-tag' }, c.replies.length + (c.replies.length === 1 ? ' reply' : ' replies')) : '')));
+    const rows = ordered(), groups = [];   // one group per screen and version: the list order is the group order, and the numbers count inside a group
+    for (const c of rows) {
+      if (!groups.length || groups[groups.length - 1].key !== grp(c)) groups.push({ key: grp(c), c, kids: [] });
+      groups[groups.length - 1].kids.push(item(c));
+    }
+    list.replaceChildren(...groups.map(g => h('div', { className: 'cmt-grp' },
+      h('h3', { className: 'cmt-gh', title: screenTitle(g.c.screen) }, screenTitle(g.c.screen) + (viewVer === 'all' || g.c.version !== VERSION ? ' · ' + g.c.version : '')), ...g.kids)));
     if (!rows.length) list.append(h('p', { className: 'cmt-empty' }, 'No ' + (filter === 'all' ? '' : filter + ' ') + 'comments here.'));
     bCount.textContent = 'Comments (' + items.filter(c => c.version === VERSION).length + ')';
+    const fresh = items.reduce((n, c) => n + [c, ...c.replies].filter(x => x.author !== prefs.name && x.createdAt > lastSeen).length, 0);
+    newBadge.hidden = !fresh || panel.classList.contains('cmt-open');
+    newBadge.textContent = fresh + ' new';
+    fit();
     if (openId) renderPop();
     updateStatus();
     updateFrameUi();
+  }
+  function item(c) { // one panel row: a jump button (where, text clamped to 3 lines, meta line) and a Show more toggle for long text
+    const more = btn('', () => { if (!expanded.delete(c.id)) expanded.add(c.id); it.classList.toggle('cmt-exp'); fit(); }, 'cmt-sm cmt-more');
+    const it = h('div', { className: 'cmt-item' + (c.resolved ? ' cmt-done' : '') + (c.id === openId ? ' cmt-cur' : '') + (expanded.has(c.id) ? ' cmt-exp' : '') },
+      h('button', { type: 'button', className: 'cmt-ijump', onclick: () => jump(c) },
+        h('span', { className: 'cmt-ihead' }, h('b', {}, '#' + nums[c.id]), h('span', { className: 'cmt-where', title: c.where }, c.where)),
+        h('span', { className: 'cmt-itext' }, c.text),
+        h('span', { className: 'cmt-imeta' }, h('span', { className: 'cmt-au' }, c.author), when(c.createdAt),
+          c.reactions ? h('span', { className: 'cmt-rx', title: REACTIONS.filter(e => c.reactions[e]).map(e => e + ' ' + c.reactions[e].join(', ')).join('\n') }, REACTIONS.filter(e => c.reactions[e]).map(e => e + c.reactions[e].length).join(' ')) : '',
+          c.replies.length ? h('em', { className: 'cmt-tag' }, c.replies.length + (c.replies.length === 1 ? ' reply' : ' replies')) : '',
+          c.resolved ? h('em', { className: 'cmt-tag' }, 'Resolved') : '',
+          c.version !== VERSION ? h('em', { className: 'cmt-tag' }, 'from ' + c.version) : '',
+          isStale(c) ? h('em', { className: 'cmt-tag cmt-from' }, 'from ' + c.appVersion) : '')),
+      more);
+    more.hidden = true;
+    return it;
+  }
+  function fit() { // show "Show more" only when the 3-line clamp cuts text. Needs a visible panel to measure
+    if (!panel.classList.contains('cmt-open')) return;
+    list.querySelectorAll('.cmt-item').forEach(it => {
+      const t = it.querySelector('.cmt-itext'), m = it.querySelector('.cmt-more'), open = it.classList.contains('cmt-exp');
+      m.hidden = !open && t.scrollHeight <= t.clientHeight + 1;
+      m.textContent = open ? 'Show less' : 'Show more';
+    });
+  }
+  const linkOf = c => location.origin + location.pathname + location.search + '#comment=' + c.id;
+  function openFromHash() { // a link ending in #comment=<id> opens that comment once. In shared mode the comment may arrive with the first sync
+    const c = LINK && items.find(i => i.id === LINK);
+    if (hashDone || !ready || !c) return;
+    hashDone = true;
+    jump(c);
   }
   function jump(c) {
     if (c.screen !== screen) { if (FRAME) pendingJump = c.id; showScreen(c.screen); }
@@ -761,6 +905,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
   }
 
   // ---- Export and import ----
+  const rxText = o => { const p = REACTIONS.filter(e => o.reactions && o.reactions[e]).map(e => e + ' ' + o.reactions[e].length); return p.length ? ' [' + p.join(' · ') + ']' : ''; };
   function exportMarkdown() {
     nums = numbering();
     const ids = [...new Set(screens.map(s => s.id).concat(items.map(c => c.screen)))];
@@ -770,8 +915,8 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
       if (!rows.length) continue;
       out.push('## ' + screenTitle(id));
       for (const c of rows) {
-        out.push('- [' + (c.resolved ? 'x' : ' ') + '] **#' + nums[c.id] + '** ' + (c.version !== VERSION ? '(from ' + c.version + ') ' : '') + '[' + c.where + '] ' + c.author + ': ' + oneLine(c.text));
-        c.replies.forEach(r => out.push('  - ' + r.author + ': ' + oneLine(r.text)));
+        out.push('- [' + (c.resolved ? 'x' : ' ') + '] **#' + nums[c.id] + '** ' + (c.version !== VERSION ? '(from ' + c.version + ') ' : '') + '[' + c.where + '] ' + c.author + ': ' + oneLine(c.text) + rxText(c));
+        c.replies.forEach(r => out.push('  - ' + r.author + ': ' + oneLine(r.text) + rxText(r)));
       }
       out.push('');
     }
@@ -796,8 +941,8 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
       .catch(() => { note.textContent = 'Import failed: the file is not valid comment JSON.'; })
       .then(() => { input.value = ''; });
   }
-  function copyMarkdown(b) {
-    const t = exportMarkdown(), label = b.textContent;
+  function copyText(b, t) { // copy t, then show Copied on button b for 2 seconds
+    const label = b.textContent;
     let ok = true;
     (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).catch(() => {
       const ta = h('textarea', { value: t });
@@ -814,24 +959,63 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
-  // ---- Page events (capture phase, so the prototype never sees clicks in Comment mode) ----
-  // The same handlers run on the page, and in frame mode on the iframe window. Coordinates add the iframe offset.
-  function onOver(e) {
-    const t = e.target;
-    if (prefs.mode !== 'comment' || !isEl(t) || t === frameEl || t.closest('.cmt-ui')) { hl.style.display = 'none'; return; }
-    const d = t.ownerDocument, o = offset(), r = (t === d.documentElement ? d.body : t).getBoundingClientRect();
+  // ---- What a click can anchor to ----
+  // A pointer over an element anchors to that element. A pointer over empty space does not anchor to html, body or a container that fills half the viewport.
+  // It anchors to the nearest element inside that container, and the pin sits on that element's edge. A pin on an element follows it on resize and scroll.
+  const SOLID = new Set(['img', 'svg', 'video', 'canvas', 'iframe', 'input', 'textarea', 'select', 'button', 'a', 'table']);   // never empty space, however big
+  const gap = (r, x, y) => Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+  function overText(el, x, y) { // is the point on text that sits directly in el?
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 3 || !n.nodeValue.trim()) continue;
+      const rg = el.ownerDocument.createRange();
+      rg.selectNodeContents(n);
+      for (const r of rg.getClientRects()) if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return true;
+    }
+    return false;
+  }
+  function isEmpty(el, x, y) {
+    const d = el.ownerDocument, w = d.defaultView;
+    if (el === d.documentElement || el === d.body) return true;
+    if (SOLID.has(el.localName)) return false;
+    const r = el.getBoundingClientRect();
+    const seen = Math.max(0, Math.min(r.right, w.innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, w.innerHeight) - Math.max(r.top, 0));
+    return seen >= 0.5 * w.innerWidth * w.innerHeight && !overText(el, x, y);
+  }
+  function pick(t, x, y) { // t: the element under the pointer. x, y: client coordinates in its document. Returns the element to outline and to anchor to
+    let el = t;
+    for (let i = 0; i < 20 && isEmpty(el, x, y); i++) {
+      const kids = [...el.children].filter(k => { const r = k.getBoundingClientRect(); return !k.closest('.cmt-ui') && r.width > 0 && r.height > 0; });
+      if (!kids.length) break;
+      el = kids.reduce((a, k) => (gap(k.getBoundingClientRect(), x, y) < gap(a.getBoundingClientRect(), x, y) ? k : a));
+    }
+    return el;
+  }
+  // In frame mode the wrapper page around the iframe is not part of the app: it never gets an outline or a comment.
+  const commentable = t => isEl(t) && t !== frameEl && !t.closest('.cmt-ui') && !(FRAME && t.ownerDocument === document);
+  let hov = null;
+  function hideHl() { hov = null; hl.style.display = 'none'; }
+  function drawHover() {
+    const v = hov;
+    hov = null;
+    if (!v) return;
+    if (prefs.mode !== 'comment' || !commentable(v.t)) return hideHl();
+    const o = offset(), r = pick(v.t, v.x, v.y).getBoundingClientRect();
     Object.assign(hl.style, { display: 'block', left: o.left + r.left + scrollX + 'px', top: o.top + r.top + scrollY + 'px', width: r.width + 'px', height: r.height + 'px' });
   }
+  // The outline follows mousemove, not mouseover: over empty space the nearest element changes while the target stays the same.
+  function onMove(e) { if (!hov) requestAnimationFrame(drawHover); hov = { t: e.target, x: e.clientX, y: e.clientY }; }
+  const onOut = e => { if (!e.relatedTarget) hideHl(); };   // the pointer left the window or the iframe
   function onClick(e) {
     const t = e.target;
-    if (!isEl(t) || t.closest('.cmt-ui')) return;
+    if (!isEl(t) || t.closest('.cmt-ui') || (FRAME && t.ownerDocument === document)) return;
     if (prefs.mode !== 'comment') { closePop(); return; }
     e.preventDefault(); e.stopPropagation();
     if (FRAME) e.stopImmediatePropagation();
     if (!mode) return; // storage mode not detected yet
     showHint = false; updateNote();
-    const d = t.ownerDocument, o = offset(), el = t === d.documentElement ? d.body : t, r = el.getBoundingClientRect();
-    const cx = e.detail ? e.clientX : r.left + r.width / 2, cy = e.detail ? e.clientY : r.top + r.height / 2; // keyboard clicks have no position
+    const o = offset(), r0 = t.getBoundingClientRect();
+    const cx = e.detail ? e.clientX : r0.left + r0.width / 2, cy = e.detail ? e.clientY : r0.top + r0.height / 2; // keyboard clicks have no position
+    const el = pick(t, cx, cy), r = el.getBoundingClientRect();
     const frac = (v, size) => (size ? Math.min(1, Math.max(0, v / size)) : 0);
     composer({ path: pathOf(el), fx: frac(cx - r.left, r.width), fy: frac(cy - r.top, r.height), pageX: o.left + cx + scrollX, pageY: o.top + cy + scrollY, where: whereOf(el) });
   }
@@ -843,7 +1027,8 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     if (e.key === 'c' || e.key === 'C') setMode(prefs.mode === 'comment' ? 'browse' : 'comment');
     else if (e.key === '[' || e.key === ']') step(e.key === ']' ? 1 : -1);
   }
-  document.addEventListener('mouseover', onOver, true);
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('mouseout', onOut, true);
   document.addEventListener('click', onClick, true);
   document.addEventListener('submit', onSubmit, true);
   document.addEventListener('keydown', onKey);
@@ -853,7 +1038,7 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     placePop();
     if (FRAME) markHl();
   };
-  addEventListener('resize', relayout);
+  addEventListener('resize', () => { relayout(); fit(); });
   addEventListener('load', relayout);
   addEventListener('hashchange', () => showScreen(hashScreen()));
   if (window.ResizeObserver) new ResizeObserver(relayout).observe(document.body);
@@ -869,8 +1054,10 @@ html.cmt-vp-tablet #cmt-frame,html.cmt-vp-mobile #cmt-frame{box-shadow:0 0 0 1px
     frameEl.addEventListener('load', onFrameLoad);
     setInterval(syncFrame, 500);
     render();
-    Promise.resolve(window.cmtFrameReady).catch(() => {}).then(() => gotoFrame(screens.length ? screen : 'path:/'));   // after the optional auto-login
+    Promise.resolve(window.cmtFrameReady).catch(() => {}).then(() => { gotoFrame(screens.length ? screen : 'path:/'); ready = true; openFromHash(); });   // after the optional auto-login
   } else if (screens.length) showScreen(screen); else render();
+  updateName();
+  openFromHash();
   syncMode();
   window.cmt = { exportMarkdown, exportJSON, importJSON, mode: () => mode || 'local', screen: () => screen, meta: () => meta, viewport: () => (FRAME ? curViewport() : 'desktop') };
   detect();

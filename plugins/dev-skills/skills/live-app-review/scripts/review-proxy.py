@@ -61,13 +61,14 @@ DROP_IN = HOP | OVERRIDE | {"host", "content-length", "expect", "forwarded", "x-
 DROP_OUT = HOP | {"server", "date", "referrer-policy", "x-robots-tag"}
 
 # ---- Comments store: same limits and rules as assets/worker/worker.js ----
-MAX = dict(text=4000, author=80, where=200, path=1000, screen=64, version=20, comments=500, replies=100, body=200000)
+MAX = dict(text=4000, author=80, where=200, path=1000, screen=64, version=20, comments=500, replies=100, body=200000, reactors=50)
+REACTIONS = ("👍", "✅", "👀", "❤️", "🎉", "❓")  # the same fixed set as the layer and the Worker
 ID = re.compile(r"[a-z0-9]{4,40}")
 APP_VERSION = re.compile(r"[A-Za-z0-9._+-]{0,40}")
 PROJECT = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-COMMENT_FIELDS = ["project", "type", "id", "n", "screen", "version", "appVersion", "path", "fx", "fy", "pageX", "pageY", "where", "text", "author", "createdAt", "resolved", "replies"]
-REPLY_FIELDS = ["project", "type", "commentId", "id", "text", "author", "createdAt"]
-PATCH_FIELDS = ["project", "id", "replyId", "text", "resolved", "author"]
+COMMENT_FIELDS = ["project", "type", "id", "n", "screen", "version", "appVersion", "path", "fx", "fy", "pageX", "pageY", "where", "text", "author", "createdAt", "resolved", "replies", "reactions"]
+REPLY_FIELDS = ["project", "type", "commentId", "id", "text", "author", "createdAt", "reactions"]
+PATCH_FIELDS = ["project", "id", "replyId", "text", "resolved", "author", "react", "on"]
 DELETE_PARAMS = ["project", "id", "replyId", "author"]
 
 
@@ -135,12 +136,48 @@ def app_version(v):
     return v
 
 
+def reactions(v):  # { emoji: [names] } from a client. Only the fixed set, at most 50 unique names of up to 80 characters
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise Fail(400, "reactions must be an object")
+    out = {}
+    for e, names in v.items():
+        if e not in REACTIONS:
+            raise Fail(400, "reaction not allowed: " + e)
+        if not isinstance(names, list) or len(names) > MAX["reactors"]:
+            raise Fail(400, f"reactions must be a list of up to {MAX['reactors']} names")
+        uniq = list(dict.fromkeys(text(n, "reaction name", MAX["author"]) for n in names))
+        if uniq:
+            out[e] = uniq
+    return out
+
+
+def react(item, b):  # "on" is the wanted state, so a repeated request changes nothing
+    e, on, who = b["react"], b.get("on"), text(b.get("author"), "author", MAX["author"])
+    if not isinstance(e, str) or e not in REACTIONS:
+        raise Fail(400, "reaction not allowed")
+    if not isinstance(on, bool):
+        raise Fail(400, "on must be true or false")
+    names = item.get("reactions", {}).get(e, [])
+    if on and who not in names:
+        if len(names) >= MAX["reactors"]:
+            raise Fail(422, "reaction limit reached")
+        names = names + [who]
+    elif not on:
+        names = [n for n in names if n != who]
+    rx = dict(item.get("reactions", {}), **{e: names})
+    item["reactions"] = {k: v for k, v in rx.items() if v}
+    if not item["reactions"]:
+        del item["reactions"]
+
+
 def make_reply(r):
     if not isinstance(r, dict):
         raise Fail(400, "reply must be an object")
     exact(r.keys(), [k for k in REPLY_FIELDS if k not in ("project", "type", "commentId")])
     return {"id": ident(r.get("id"), "reply id"), "author": text(r.get("author"), "author", MAX["author"]),
-            "text": text(r.get("text"), "text", MAX["text"]), "createdAt": when(r)}
+            "text": text(r.get("text"), "text", MAX["text"]), "createdAt": when(r), **({"reactions": rx} if (rx := reactions(r.get("reactions"))) else {})}
 
 
 def group(c):
@@ -169,7 +206,7 @@ def create(lst, b, hw):
     if b.get("type") == "reply":
         exact(b.keys(), REPLY_FIELDS)
         c = find(lst, ident(b.get("commentId"), "commentId"))
-        r = make_reply({k: b[k] for k in ("id", "author", "text", "createdAt") if k in b})
+        r = make_reply({k: b[k] for k in ("id", "author", "text", "createdAt", "reactions") if k in b})
         if len(c["replies"]) >= MAX["replies"]:
             raise Fail(422, "reply limit reached")
         if any(x["id"] == r["id"] for x in c["replies"]):
@@ -199,6 +236,7 @@ def create(lst, b, hw):
         "createdAt": when(b),
         "resolved": b.get("resolved") is True,
         "replies": [make_reply(r) for r in (reps or [])],
+        **({"reactions": rx} if (rx := reactions(b.get("reactions"))) else {}),
     }
     if any(x["id"] == c["id"] for x in lst):
         raise Fail(409, "comment exists")
@@ -219,6 +257,10 @@ def target(lst, b):  # only the author can change or delete text. Authors are ty
 def edit(lst, b):
     exact(b.keys(), PATCH_FIELDS)
     c, item = target(lst, b)
+    if "react" in b:
+        if "text" in b or "resolved" in b:
+            raise Fail(400, "react cannot go with text or resolved")
+        return react(item, b)
     if "text" not in b and "resolved" not in b:
         raise Fail(400, "nothing to change")
     if "text" in b:

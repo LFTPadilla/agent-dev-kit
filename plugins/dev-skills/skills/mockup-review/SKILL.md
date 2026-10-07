@@ -127,6 +127,24 @@ In the commands below, `SKILL` means the folder that holds this `SKILL.md`.
 | Open a given screen | Add `#screen=<id>` to the link |
 | Filter, version, export, import | Panel button "Comments (n)" |
 
+What a click can comment on:
+
+1. A click on an element anchors the comment to that element.
+2. `html`, `body`, and a container that fills half of the viewport count as empty space. A click there anchors to the nearest element in that area. The pin sits on the edge of that element.
+3. The outline always shows the element that a click would use. A pin on an element follows it on scroll and resize.
+4. The wrapper area around a small viewport (frame mode) is not the app. It takes no comment.
+
+More layer features:
+
+1. The reviewer name is asked once, in the first composer. The toolbar then shows "Commenting as <name>". The pencil edits it. Old comments keep their name.
+2. `Enter` saves. `Shift+Enter` adds a line. `Ctrl+Enter` also saves.
+3. Text that the reviewer did not save stays for the next composer.
+4. Times show as relative time. The title shows the full date.
+5. A link that ends in `#comment=<id>` opens that comment. The Link button in the thread copies it.
+6. The toolbar shows "N new" for comments and replies of other people since the last visit.
+7. Every comment and reply takes the reactions 👍 ✅ 👀 ❤️ 🎉 ❓. A chip title lists the names. The 😀 button inserts an emoji at the cursor.
+8. The export shows reactions after each item, for example `[👍 2 · ✅ 1]`.
+
 The layer sets `window.cmt` with `exportMarkdown()`, `exportJSON()`, `importJSON(obj)`, `mode()`, and `screen()`.
 `mode()` returns `shared` when the comments API answers (`./api/comments`), and `local` otherwise.
 Pin numbers are stable. The comment number `n` is set when the comment is created and never changes.

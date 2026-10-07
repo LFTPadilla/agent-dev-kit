@@ -9,12 +9,13 @@
 //   and can serve reads that are up to 60 s old from other locations.
 //   This is fine for a few reviewers and 500 comments. Use a Durable Object or D1 beyond that.
 
-const MAX = { text: 4000, author: 80, where: 200, path: 1000, screen: 64, version: 20, comments: 500, replies: 100, body: 200000 };
+const MAX = { text: 4000, author: 80, where: 200, path: 1000, screen: 64, version: 20, comments: 500, replies: 100, body: 200000, reactors: 50 };
+const REACTIONS = ['👍', '✅', '👀', '❤️', '🎉', '❓'];   // the same fixed set as the layer and the proxy
 const ID = /^[a-z0-9]{4,40}$/;
 const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const COMMENT_FIELDS = ['project', 'type', 'id', 'n', 'screen', 'version', 'path', 'fx', 'fy', 'pageX', 'pageY', 'where', 'text', 'author', 'createdAt', 'resolved', 'replies'];
-const REPLY_FIELDS = ['project', 'type', 'commentId', 'id', 'text', 'author', 'createdAt'];
-const PATCH_FIELDS = ['project', 'id', 'replyId', 'text', 'resolved', 'author'];
+const COMMENT_FIELDS = ['project', 'type', 'id', 'n', 'screen', 'version', 'path', 'fx', 'fy', 'pageX', 'pageY', 'where', 'text', 'author', 'createdAt', 'resolved', 'replies', 'reactions'];
+const REPLY_FIELDS = ['project', 'type', 'commentId', 'id', 'text', 'author', 'createdAt', 'reactions'];
+const PATCH_FIELDS = ['project', 'id', 'replyId', 'text', 'resolved', 'author', 'react', 'on'];
 const DELETE_PARAMS = ['project', 'id', 'replyId', 'author'];
 
 class HttpError extends Error {
@@ -111,17 +112,44 @@ function when(v) {
   if (typeof v !== 'string' || Number.isNaN(Date.parse(v))) throw fail(400, 'createdAt must be an ISO date');
   return new Date(v).toISOString();
 }
+// { emoji: [names] } from a client. Only the fixed set, at most 50 unique names of up to 80 characters.
+function reactions(v) {
+  if (v === undefined) return undefined;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw fail(400, 'reactions must be an object');
+  const out = {};
+  for (const [e, names] of Object.entries(v)) {
+    if (!REACTIONS.includes(e)) throw fail(400, 'reaction not allowed: ' + e);
+    if (!Array.isArray(names) || names.length > MAX.reactors) throw fail(400, 'reactions must be a list of up to ' + MAX.reactors + ' names');
+    const uniq = [...new Set(names.map((n) => text(n, 'reaction name', MAX.author)))];
+    if (uniq.length) out[e] = uniq;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+// "on" is the wanted state, so a repeated request changes nothing.
+function react(item, b) {
+  const who = text(b.author, 'author', MAX.author);
+  if (typeof b.react !== 'string' || !REACTIONS.includes(b.react)) throw fail(400, 'reaction not allowed');
+  if (typeof b.on !== 'boolean') throw fail(400, 'on must be true or false');
+  let names = (item.reactions || {})[b.react] || [];
+  if (b.on && !names.includes(who)) {
+    if (names.length >= MAX.reactors) throw fail(422, 'reaction limit reached');
+    names = [...names, who];
+  } else if (!b.on) names = names.filter((n) => n !== who);
+  const rx = Object.fromEntries(Object.entries({ ...(item.reactions || {}), [b.react]: names }).filter(([, v]) => v.length));
+  if (Object.keys(rx).length) item.reactions = rx; else delete item.reactions;
+}
 function reply(r) {
   if (!r || typeof r !== 'object') throw fail(400, 'reply must be an object');
   exact(Object.keys(r), REPLY_FIELDS.filter((k) => !['project', 'type', 'commentId'].includes(k)));
-  return { id: id(r.id, 'reply id'), author: text(r.author, 'author', MAX.author), text: text(r.text, 'text', MAX.text), createdAt: when(r.createdAt) };
+  const rx = reactions(r.reactions);
+  return { id: id(r.id, 'reply id'), author: text(r.author, 'author', MAX.author), text: text(r.text, 'text', MAX.text), createdAt: when(r.createdAt), ...(rx ? { reactions: rx } : {}) };
 }
 
 function create(list, b, hw) {
   if (b.type === 'reply') {
     exact(Object.keys(b), REPLY_FIELDS);
     const c = find(list, id(b.commentId, 'commentId'));
-    const r = reply({ id: b.id, author: b.author, text: b.text, createdAt: b.createdAt });
+    const r = reply({ id: b.id, author: b.author, text: b.text, createdAt: b.createdAt, reactions: b.reactions });
     if (c.replies.length >= MAX.replies) throw fail(422, 'reply limit reached');
     if (c.replies.some((x) => x.id === r.id)) throw fail(409, 'reply exists');
     c.replies.push(r);
@@ -145,6 +173,8 @@ function create(list, b, hw) {
     resolved: b.resolved === true,
     replies: (b.replies || []).map(reply),
   };
+  const rx = reactions(b.reactions);
+  if (rx) c.reactions = rx;
   if (list.some((x) => x.id === c.id)) throw fail(409, 'comment exists');
   c.n = hw[group(c)] = nextN(list, c, hw);
   list.push(c);
@@ -178,6 +208,10 @@ function target(list, b) {
 function edit(list, b) {
   exact(Object.keys(b), PATCH_FIELDS);
   const { c, item } = target(list, b);
+  if (b.react !== undefined) {
+    if (b.text !== undefined || b.resolved !== undefined) throw fail(400, 'react cannot go with text or resolved');
+    return react(item, b);
+  }
   if (b.text === undefined && b.resolved === undefined) throw fail(400, 'nothing to change');
   if (b.text !== undefined) {
     if (item.author !== text(b.author, 'author', MAX.author)) throw fail(403, 'only the author can edit');

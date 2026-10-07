@@ -384,6 +384,239 @@ def run_blocked(browser, base):
     ctx.close()
 
 
+# ---- Layer behavior: empty space, name, keys, drafts, time, links, unread, reactions ----
+def run_ux(browser, base):
+    VP = {"width": 1000, "height": 800}
+    MOUSEOUT = "document.body.dispatchEvent(new MouseEvent('mouseout', {bubbles: true, relatedTarget: null}))"
+
+    def fresh():
+        ctx = browser.new_context(viewport=VP)
+        return ctx, open_page(ctx, base + "/")
+
+    def stored(page):
+        return page.evaluate("JSON.parse(localStorage.getItem('cmt:fix:v2') || '[]')")
+
+    def box(page, sel):
+        return page.locator(sel).bounding_box()
+
+    def close_to(a, b, tol=3):
+        return all(abs(a[k] - b[k]) <= tol for k in ("x", "y", "width", "height"))
+
+    @check("empty space: hover outlines the nearest container, never body, and the outline hides when the pointer leaves the window")
+    def _():
+        ctx, page = fresh()
+        sec = box(page, "section[data-screen=a]")
+        for x, y in ((500, 700), (3, 300), (990, 200)):   # below the content, in the page margin, beside it
+            page.mouse.move(x, y)
+            page.wait_for_timeout(120)
+            hl = box(page, ".cmt-hl")
+            assert hl and close_to(hl, sec), f"outline at {x},{y} is {hl}, the section is {sec}"
+        page.evaluate(MOUSEOUT)
+        expect(page.locator(".cmt-hl")).to_be_hidden(timeout=EXPECT_TIMEOUT)
+        ctx.close()
+
+    @check("empty space: a click anchors to the nearest element, not body. The pin sits on its edge and follows it on resize")
+    def _():
+        ctx, page = fresh()
+        sec = box(page, "section[data-screen=a]")
+        page.mouse.click(500, 700)
+        pop = page.locator(".cmt-pop")
+        expect(pop).to_be_visible(timeout=EXPECT_TIMEOUT)
+        pop.locator('input[aria-label="Your name"]').fill("Ana")
+        pop.locator("textarea").fill("Below the content")
+        pop.get_by_role("button", name="Save").click()
+        expect(pop.locator('textarea[aria-label="Reply"]')).to_be_visible(timeout=EXPECT_TIMEOUT)
+        c = stored(page)[-1]
+        assert c["path"] not in ("body", "html", "") and c["where"] != "Page", c
+        x, y = pin_center(page)
+        assert abs(y - (sec["y"] + sec["height"])) <= 3 and sec["x"] <= x <= sec["x"] + sec["width"], (x, y, sec)
+        page.set_viewport_size({"width": 700, "height": 800})
+        page.wait_for_timeout(300)
+        sec2, (x2, y2) = box(page, "section[data-screen=a]"), pin_center(page)
+        assert sec2["x"] <= x2 <= sec2["x"] + sec2["width"] and abs(y2 - (sec2["y"] + sec2["height"])) <= 3, (x2, y2, sec2)
+        ctx.close()
+
+    @check("name: asked once in the first composer, shown in the toolbar, edited in place, and old comments keep their name")
+    def _():
+        ctx, page = fresh()
+        page.click("#a-title")
+        pop = page.locator(".cmt-pop")
+        assert pop.locator('input[aria-label="Your name"]').count() == 1
+        pop.locator('input[aria-label="Your name"]').fill("Ana")
+        pop.locator("textarea").fill("First")
+        pop.locator("textarea").press("Enter")
+        expect(pop.locator('textarea[aria-label="Reply"]')).to_be_visible(timeout=EXPECT_TIMEOUT)
+        name = page.locator(".cmt-bar .cmt-nm")
+        expect(name).to_have_text("Commenting as Ana ✎")
+        pop.get_by_role("button", name="Close").click()
+        page.click("#a-text")
+        expect(pop.locator("textarea").first).to_be_focused(timeout=EXPECT_TIMEOUT)   # the text box has the focus at once
+        assert pop.locator('input[aria-label="Your name"]').count() == 0, "the name field must not come back"
+        pop.get_by_role("button", name="Cancel").click()
+        name.click()
+        inp = page.locator('.cmt-bar input[aria-label="Your name"]')
+        inp.fill("Bea")
+        inp.press("Enter")
+        expect(name).to_have_text("Commenting as Bea ✎")
+        page.click("#a-text")
+        pop.locator("textarea").fill("Second")
+        pop.locator("textarea").press("Enter")
+        expect(pop.locator('textarea[aria-label="Reply"]')).to_be_visible(timeout=EXPECT_TIMEOUT)
+        assert [c["author"] for c in stored(page)] == ["Ana", "Bea"]   # the rename did not rewrite the first comment
+        page.reload()
+        expect(page.locator(".cmt-bar .cmt-nm")).to_have_text("Commenting as Bea ✎", timeout=EXPECT_TIMEOUT)
+        ctx.close()
+
+    @check("keys: Enter saves, Shift+Enter adds a line, Ctrl+Enter saves, and Enter on a button does not save")
+    def _():
+        ctx, page = fresh()
+        page.click("#a-title")
+        pop = page.locator(".cmt-pop")
+        pop.locator('input[aria-label="Your name"]').fill("Ana")
+        pop.locator("textarea").click()
+        page.keyboard.type("line one")
+        page.keyboard.press("Shift+Enter")
+        page.keyboard.type("line two")
+        assert pop.locator('textarea[aria-label="Comment"]').count() == 1, "Shift+Enter must not save"
+        page.keyboard.press("Enter")
+        expect(pop.locator('textarea[aria-label="Reply"]')).to_be_visible(timeout=EXPECT_TIMEOUT)
+        assert stored(page)[-1]["text"] == "line one\nline two"
+        pop.locator('textarea[aria-label="Reply"]').fill("Reply by Ctrl+Enter")
+        pop.locator('textarea[aria-label="Reply"]').press("Control+Enter")
+        expect(pop.locator(".cmt-reply")).to_have_count(1, timeout=EXPECT_TIMEOUT)
+        ctx.close()
+
+    @check("draft: Esc or a click elsewhere keeps the unsent text for the next composer. Cancel throws it away")
+    def _():
+        ctx, page = fresh()
+        page.evaluate("localStorage.setItem('cmt:fix:prefs', JSON.stringify({name: 'Ana', seen: true, mode: 'comment'}))")
+        page.reload()
+        page.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        pop = page.locator(".cmt-pop")
+        page.click("#a-title")
+        page.keyboard.type("half written")
+        page.keyboard.press("Escape")
+        expect(pop).to_have_count(0)
+        page.click("#a-text")
+        expect(pop.locator("textarea")).to_have_value("half written", timeout=EXPECT_TIMEOUT)
+        expect(pop).to_contain_text("unsent text is back")
+        page.click("#a-title")   # a click elsewhere replaces the composer: the text moves along
+        expect(pop.locator("textarea")).to_have_value("half written", timeout=EXPECT_TIMEOUT)
+        pop.get_by_role("button", name="Cancel").click()
+        page.click("#a-text")
+        expect(pop.locator("textarea")).to_have_value("", timeout=EXPECT_TIMEOUT)
+        ctx.close()
+
+    @check("time: a comment shows relative time, and the full date is in the title")
+    def _():
+        ctx, page = fresh()
+        add_comment(page, "#a-title", "Timed")
+        t = page.locator(".cmt-pop .cmt-meta time")
+        expect(t).to_have_text("just now")
+        assert len(t.get_attribute("title")) > 8 and t.get_attribute("datetime").endswith("Z")
+        ctx.close()
+
+    @check("link: #comment=<id> opens that comment, also on its other screen. The Link button copies a link that holds the id")
+    def _():
+        ctx, page = fresh()
+        page.get_by_role("tab", name="Beta").click()
+        add_comment(page, "#b-title", "On beta")
+        cid = stored(page)[-1]["id"]
+        page.get_by_role("button", name="Link").click()
+        expect(page.get_by_role("button", name="Copied")).to_be_visible(timeout=EXPECT_TIMEOUT)
+        p2 = ctx.new_page()
+        p2.goto(base + "/#comment=" + cid)
+        p2.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        expect(p2.locator(".cmt-pop")).to_contain_text("On beta", timeout=EXPECT_TIMEOUT)
+        expect(p2.get_by_role("tab", name="Beta")).to_have_attribute("aria-selected", "true")
+        ctx.close()
+
+    @check("new: comments of other people since the last visit show as a count. Opening the panel clears it")
+    def _():
+        ctx, page = fresh()
+        page.evaluate("""() => {
+          const old = new Date(Date.now() - 3600e3).toISOString(), now = new Date().toISOString();
+          localStorage.setItem('cmt:fix:prefs', JSON.stringify({name: 'Ana', seen: true, mode: 'comment', lastSeen: old}));
+          localStorage.setItem('cmt:fix:v2', JSON.stringify([{id: 'new00001', n: 1, screen: 'a', version: 'v1', path: '#a-title', fx: .5, fy: .5, pageX: 1, pageY: 1, where: 'Alpha', text: 'From Bob', author: 'Bob', createdAt: now, resolved: false, replies: []},
+            {id: 'new00002', n: 2, screen: 'a', version: 'v1', path: '#a-text', fx: .5, fy: .5, pageX: 1, pageY: 1, where: 'Alpha', text: 'Mine', author: 'Ana', createdAt: now, resolved: false, replies: []}]));
+        }""")
+        page.reload()
+        expect(page.locator(".cmt-new")).to_have_text("1 new", timeout=EXPECT_TIMEOUT)
+        open_panel(page)
+        expect(page.locator(".cmt-new")).to_be_hidden()
+        page.reload()
+        expect(page.locator(".cmt-new")).to_be_hidden()
+        ctx.close()
+
+    @check("reactions: a click toggles, chips show counts and names, twice returns to empty, and the export, the panel and a reload show them")
+    def _():
+        ctx, page = fresh()
+        add_comment(page, "#a-title", "React to me", name="Ana")
+        pop = page.locator(".cmt-pop")
+        chips = pop.locator(".cmt-react .cmt-chip")
+        pop.get_by_role("button", name="Add reaction").first.click()
+        pop.get_by_role("button", name="React 👍").click()
+        expect(chips.filter(has_text="👍")).to_have_text("👍 1")
+        assert chips.filter(has_text="👍").get_attribute("title") == "Ana" and chips.filter(has_text="👍").get_attribute("aria-pressed") == "true"
+        pop.get_by_role("button", name="Add reaction").first.click()
+        pop.get_by_role("button", name="React ✅").click()
+        expect(chips.filter(has_text="✅")).to_have_text("✅ 1")
+        page.evaluate("""() => { const c = JSON.parse(localStorage.getItem('cmt:fix:v2')); c[0].reactions['👍'].push('Bo'); localStorage.setItem('cmt:fix:v2', JSON.stringify(c)); }""")
+        page.reload()
+        page.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        open_panel(page)
+        expect(page.locator(".cmt-item .cmt-rx")).to_have_text("👍2 ✅1", timeout=EXPECT_TIMEOUT)
+        assert "[👍 2 · ✅ 1]" in md(page), md(page)
+        page.locator(".cmt-item .cmt-ijump").click()
+        expect(chips.filter(has_text="👍")).to_have_attribute("title", "Ana, Bo", timeout=EXPECT_TIMEOUT)
+        chips.filter(has_text="👍").click()   # Ana takes hers back
+        expect(chips.filter(has_text="👍")).to_have_text("👍 1")
+        chips.filter(has_text="👍").click()   # Ana puts it on again
+        expect(chips.filter(has_text="👍")).to_have_text("👍 2")
+        chips.filter(has_text="✅").click()   # on, then off: the chip is gone
+        expect(chips.filter(has_text="✅")).to_have_count(0)
+        assert stored(page)[0]["reactions"] == {"👍": ["Bo", "Ana"]}, stored(page)[0]
+        ctx.close()
+
+    @check("reactions: a reply takes them too, and the export shows them after the reply")
+    def _():
+        ctx, page = fresh()
+        add_comment(page, "#a-title", "Parent", name="Ana")
+        pop = page.locator(".cmt-pop")
+        pop.locator('textarea[aria-label="Reply"]').fill("Child")
+        pop.get_by_role("button", name="Reply", exact=True).click()
+        expect(pop.locator(".cmt-reply")).to_have_count(1, timeout=EXPECT_TIMEOUT)
+        pop.locator(".cmt-reply").get_by_role("button", name="Add reaction").click()
+        pop.get_by_role("button", name="React 🎉").click()
+        expect(pop.locator(".cmt-reply .cmt-chip", has_text="🎉")).to_have_text("🎉 1")
+        assert "Ana: Child [🎉 1]" in md(page), md(page)
+        ctx.close()
+
+    @check("emoji: the palette inserts at the cursor in the composer and in the reply box, with no network call")
+    def _():
+        ctx, page = fresh()
+        reqs = []
+        page.on("request", lambda r: reqs.append(r.url) if not r.url.startswith(base) else None)
+        page.click("#a-title")
+        pop = page.locator(".cmt-pop")
+        pop.locator('input[aria-label="Your name"]').fill("Ana")
+        ta = pop.locator("textarea")
+        ta.fill("ab")
+        ta.evaluate("e => e.setSelectionRange(1, 1)")
+        pop.get_by_role("button", name="Add emoji").click()
+        pop.get_by_role("button", name="Insert 🔥").click()
+        expect(ta).to_have_value("a🔥b")
+        pop.get_by_role("button", name="Save").click()
+        expect(pop.locator('textarea[aria-label="Reply"]')).to_be_visible(timeout=EXPECT_TIMEOUT)
+        reply = pop.locator('textarea[aria-label="Reply"]')
+        reply.fill("x")
+        pop.get_by_role("button", name="Add emoji").click()
+        pop.get_by_role("button", name="Insert ⚠️").click()
+        expect(reply).to_have_value("x⚠️")
+        assert not reqs, reqs
+        ctx.close()
+
+
 # ---- Layer drift ----
 @check("template: the embedded layer equals the canonical assets/layer/layer.html, and inject.py --check agrees")
 def drift_test():
@@ -499,6 +732,44 @@ def run_shared(browser, base):
         assert api(base, "?project=val&id=val00001&author=Ana", "DELETE", key=K)[0] == 200
         assert api(base, "?project=val&bogus=1", key=K)[0] == 400
 
+    wk = lambda m="GET", extra="", body=None: api(base, "?project=rxw" if m == "GET" else extra, m, body, K)
+
+    @check("shared: reactions toggle on a comment and a reply, are idempotent, and return to empty")
+    def _():
+        base = {"project": "rxw", "type": "comment", "id": "rx000001", "text": "hi", "author": "Ana", "screen": "a", "version": "v1"}
+        assert wk("POST", "", base)[0] == 201
+        assert wk("POST", "", {"project": "rxw", "type": "reply", "commentId": "rx000001", "id": "rx000002", "text": "re", "author": "Bo"})[0] == 201
+        react = lambda who, on, e="👍", **kw: wk("PATCH", "", {"project": "rxw", "id": "rx000001", "react": e, "on": on, "author": who, **kw})
+        got = lambda: wk("GET")[1]["comments"][0]
+        assert react("Bo", True)[0] == 200 and react("Bo", True)[0] == 200   # a repeat changes nothing
+        assert got()["reactions"] == {"👍": ["Bo"]}
+        assert react("Cy", True)[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"]}
+        assert react("Cy", True, "✅")[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"], "✅": ["Cy"]}
+        assert react("Bo", False)[0] == 200 and react("Bo", False)[0] == 200
+        assert react("Cy", False)[0] == 200 and react("Cy", False, "✅")[0] == 200
+        assert "reactions" not in got(), got()   # on, then off: empty again
+        assert react("Zed", True, replyId="rx000002")[0] == 200
+        assert got()["replies"][0]["reactions"] == {"👍": ["Zed"]} and "reactions" not in got()
+        assert react("Zed", False, replyId="rx000002")[0] == 200 and "reactions" not in got()["replies"][0]
+
+    @check("shared: reactions refuse an emoji outside the set, bad fields, more than 50 names, and long names")
+    def _():
+        p = {"project": "rxw", "id": "rx000001"}
+        patch = lambda **kw: wk("PATCH", "", {**p, "author": "Bo", "on": True, "react": "👍", **kw})[0]
+        assert patch(react="💩") == 400 and patch(react=5) == 400 and patch(react="👍👍") == 400
+        assert patch(on="yes") == 400 and patch(author="") == 400 and patch(author="x" * 81) == 400 and patch(foo=1) == 400
+        assert patch(text="x") == 400 and patch(resolved=True) == 400   # react does not mix with other changes
+        assert patch(replyId="nope0000") == 404
+        post = lambda cid, **kw: wk("POST", "", {"project": "rxw", "type": "comment", "id": cid, "text": "t", "author": "Ana", **kw})[0]
+        assert post("rx000010", reactions={"💩": ["a"]}) == 400 and post("rx000011", reactions=[]) == 400 and post("rx000012", reactions={"👍": "a"}) == 400
+        assert post("rx000013", reactions={"👍": ["a"] * 51}) == 400 and post("rx000014", reactions={"👍": ["x" * 81]}) == 400
+        assert post("rx000015", reactions={"👍": ["a", "a", "b"], "✅": []}) == 201   # an import keeps unique names, drops empty lists
+        assert [c["reactions"] for c in wk("GET")[1]["comments"] if c["id"] == "rx000015"] == [{"👍": ["a", "b"]}]
+        for i in range(50):
+            assert wk("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": f"n{i}"})[0] == 200
+        assert wk("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n50"})[0] == 422
+        assert wk("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n0"})[0] == 200   # already there: no error
+
     @check("shared: API caps a project at 500 comments")
     def _():
         for i in range(500):
@@ -527,6 +798,35 @@ def run_shared(browser, base):
         state["a"], state["b"] = a, b
 
     a, b = state["a"], state["b"]
+
+    @check("shared: editing a comment of your own reaches the Worker (the edit sends no replyId for a comment)")
+    def _():
+        a.locator(".cmt-pin").click()
+        pa = a.locator(".cmt-pop")
+        pa.get_by_role("button", name="Edit").first.click()
+        pa.locator('textarea[aria-label="Edit text"]').fill("Shared comment, edited")
+        pa.get_by_role("button", name="Save").click()
+        expect(a.locator(".cmt-status")).to_have_text("Synced", timeout=EXPECT_TIMEOUT)
+        assert api(base, "?project=fix", key=K)[1]["comments"][0]["text"] == "Shared comment, edited"
+        a.keyboard.press("Escape")
+
+    @check("shared: a reaction in A reaches the Worker and B, and a second click takes it back")
+    def _():
+        a.locator(".cmt-pin").click()
+        pa = a.locator(".cmt-pop")
+        pa.get_by_role("button", name="Add reaction").first.click()
+        pa.get_by_role("button", name="React 🎉").click()
+        expect(a.locator(".cmt-status")).to_have_text("Synced", timeout=EXPECT_TIMEOUT)
+        assert api(base, "?project=fix", key=K)[1]["comments"][0]["reactions"] == {"🎉": ["Ana"]}
+        b.reload()
+        b.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        b.locator(".cmt-pin").click()
+        expect(b.locator(".cmt-pop .cmt-react .cmt-chip", has_text="🎉")).to_have_attribute("title", "Ana", timeout=EXPECT_TIMEOUT)
+        pa.locator(".cmt-react .cmt-chip", has_text="🎉").click()
+        expect(a.locator(".cmt-status")).to_have_text("Synced", timeout=EXPECT_TIMEOUT)
+        assert "reactions" not in api(base, "?project=fix", key=K)[1]["comments"][0]
+        a.keyboard.press("Escape")
+        b.keyboard.press("Escape")
 
     @check("shared: reply and resolve in B reach A on window focus")
     def _():
@@ -697,6 +997,7 @@ def main():
                 browser = p.chromium.launch(headless=True, executable_path="/usr/bin/chromium")
             run_local(browser, base, served)
             run_blocked(browser, base)
+            run_ux(browser, base)
             run_deploy_guard(tmp)
             try:
                 proc, shared_base = start_wrangler(tmp)

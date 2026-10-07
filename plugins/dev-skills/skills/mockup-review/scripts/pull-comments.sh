@@ -47,6 +47,8 @@ comments = json.load(open(sys.argv[2]))["comments"]
 title = cfg.get("title") or cfg["project"]
 current = os.environ.get("CMT_VERSION") or (max(comments, key=lambda c: c["createdAt"])["version"] if comments else cfg.get("version", "v1"))
 one = lambda s: " ".join(s.split())
+EMOJI = ["👍", "✅", "👀", "❤️", "🎉", "❓"]
+rx = lambda o: (" [" + " · ".join(f"{e} {len(o['reactions'][e])}" for e in EMOJI if o.get("reactions", {}).get(e)) + "]") if any(o.get("reactions", {}).get(e) for e in EMOJI) else ""
 
 def order(c):
     return (c["createdAt"], c["id"])
@@ -77,8 +79,8 @@ for sid in screens:
     out.append(f"## {titles.get(sid, 'Page' if sid == 'main' else sid)}")
     for c in rows:
         old = f"(from {c['version']}) " if c["version"] != current else ""
-        out.append(f"- [{'x' if c['resolved'] else ' '}] **#{nums[c['id']]}** {old}[{c['where']}] {c['author']}: {one(c['text'])}")
-        out += [f"  - {r['author']}: {one(r['text'])}" for r in c["replies"]]
+        out.append(f"- [{'x' if c['resolved'] else ' '}] **#{nums[c['id']]}** {old}[{c['where']}] {c['author']}: {one(c['text'])}{rx(c)}")
+        out += [f"  - {r['author']}: {one(r['text'])}{rx(r)}" for r in c["replies"]]
     out.append("")
 print("\n".join(out).strip())
 PY

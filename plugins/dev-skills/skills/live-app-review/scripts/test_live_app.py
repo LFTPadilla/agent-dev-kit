@@ -480,6 +480,44 @@ def run_proxy_comments(tmp, review_dir):
         assert call("DELETE", "&id=api00001&author=Ana")[0] == 200
         assert call() == (200, {"comments": []})
 
+    pc = lambda m="GET", extra="", body=None: call(m, extra, body) if m != "GET" else call(query="?project=rxp")
+
+    @check("proxy API: reactions toggle on a comment and a reply, are idempotent, and return to empty")
+    def _():
+        base = {"project": "rxp", "type": "comment", "id": "rx000001", "text": "hi", "author": "Ana", "screen": "a", "version": "v1"}
+        assert pc("POST", "", base)[0] == 201
+        assert pc("POST", "", {"project": "rxp", "type": "reply", "commentId": "rx000001", "id": "rx000002", "text": "re", "author": "Bo"})[0] == 201
+        react = lambda who, on, e="👍", **kw: pc("PATCH", "", {"project": "rxp", "id": "rx000001", "react": e, "on": on, "author": who, **kw})
+        got = lambda: pc("GET")[1]["comments"][0]
+        assert react("Bo", True)[0] == 200 and react("Bo", True)[0] == 200   # a repeat changes nothing
+        assert got()["reactions"] == {"👍": ["Bo"]}
+        assert react("Cy", True)[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"]}
+        assert react("Cy", True, "✅")[0] == 200 and got()["reactions"] == {"👍": ["Bo", "Cy"], "✅": ["Cy"]}
+        assert react("Bo", False)[0] == 200 and react("Bo", False)[0] == 200
+        assert react("Cy", False)[0] == 200 and react("Cy", False, "✅")[0] == 200
+        assert "reactions" not in got(), got()   # on, then off: empty again
+        assert react("Zed", True, replyId="rx000002")[0] == 200
+        assert got()["replies"][0]["reactions"] == {"👍": ["Zed"]} and "reactions" not in got()
+        assert react("Zed", False, replyId="rx000002")[0] == 200 and "reactions" not in got()["replies"][0]
+
+    @check("proxy API: reactions refuse an emoji outside the set, bad fields, more than 50 names, and long names")
+    def _():
+        p = {"project": "rxp", "id": "rx000001"}
+        patch = lambda **kw: pc("PATCH", "", {**p, "author": "Bo", "on": True, "react": "👍", **kw})[0]
+        assert patch(react="💩") == 400 and patch(react=5) == 400 and patch(react="👍👍") == 400
+        assert patch(on="yes") == 400 and patch(author="") == 400 and patch(author="x" * 81) == 400 and patch(foo=1) == 400
+        assert patch(text="x") == 400 and patch(resolved=True) == 400   # react does not mix with other changes
+        assert patch(replyId="nope0000") == 404
+        post = lambda cid, **kw: pc("POST", "", {"project": "rxp", "type": "comment", "id": cid, "text": "t", "author": "Ana", **kw})[0]
+        assert post("rx000010", reactions={"💩": ["a"]}) == 400 and post("rx000011", reactions=[]) == 400 and post("rx000012", reactions={"👍": "a"}) == 400
+        assert post("rx000013", reactions={"👍": ["a"] * 51}) == 400 and post("rx000014", reactions={"👍": ["x" * 81]}) == 400
+        assert post("rx000015", reactions={"👍": ["a", "a", "b"], "✅": []}) == 201   # an import keeps unique names, drops empty lists
+        assert [c["reactions"] for c in pc("GET")[1]["comments"] if c["id"] == "rx000015"] == [{"👍": ["a", "b"]}]
+        for i in range(50):
+            assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": f"n{i}"})[0] == 200
+        assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n50"})[0] == 422
+        assert pc("PATCH", "", {**p, "id": "rx000015", "react": "🎉", "on": True, "author": "n0"})[0] == 200   # already there: no error
+
     @check("proxy API: validation limits match the Worker")
     def _():
         bad = lambda **kw: call("POST", "", {**ok, "id": "val" + secrets.token_hex(3), **kw})[0]
