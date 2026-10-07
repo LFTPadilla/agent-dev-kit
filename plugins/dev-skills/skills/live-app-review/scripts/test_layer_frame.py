@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -105,6 +106,8 @@ class Stub:
                 path = urlsplit(self.path).path
                 if path in ("/__review/", "/__review/index.html"):
                     return self.wrapper()
+                if path in ("/__review/layer.css", "/__review/layer.js"):   # the real proxy serves the same two files
+                    return self.send(200, (MOCKUP / "assets" / "layer" / path.rsplit("/", 1)[1]).read_bytes(), "text/css" if path.endswith(".css") else "text/javascript")
                 if path == "/__review/meta":
                     return self.send(stub.meta_status, stub.meta if stub.meta_status == 200 else {"error": "x"})
                 if path == "/__review/session":
@@ -219,12 +222,10 @@ def run_all(browser):
     new_ctx = lambda **kw: browser.new_context(viewport={"width": 1440, "height": 1100}, **kw)  # noqa: E731
 
     # ---- Static checks ----
-    @check("inject.py --check passes for the frame wrapper and the static mockup template")
+    @check("wrapper template: it loads the layer from /__review and holds no copy, and keeps cmtLogin")
     def _():
-        for page in (FRAME_TEMPLATE, STATIC_TEMPLATE):
-            r = subprocess.run([sys.executable, str(MOCKUP / "scripts" / "inject.py"), str(page), "--check"], capture_output=True, text=True)
-            assert r.returncode == 0, f"{page.name}: {r.stdout}{r.stderr}"
         html = FRAME_TEMPLATE.read_text(encoding="utf-8")
+        assert 'href="layer.css"' in html and 'src="layer.js"' in html and "cmt:begin" not in html and "window.cmt = " not in html
         assert html.count('id="cmt-config"') == 1, "the wrapper needs exactly one cmt-config block"
         assert "function cmtLogin" in html and "window.cmtFrameReady" in html, "the wrapper keeps cmtLogin and cmtFrameReady"
 
@@ -780,7 +781,9 @@ def run_all(browser):
     def _():
         ctx = new_ctx()
         page = ctx.new_page()
-        page.goto(STATIC_TEMPLATE.as_uri())
+        built = Path(tempfile.mkdtemp(prefix="lar-static-")) / "index.html"
+        subprocess.run([sys.executable, str(MOCKUP / "scripts" / "inject.py"), str(STATIC_TEMPLATE), str(built)], check=True, capture_output=True)
+        page.goto(built.as_uri())
         page.wait_for_selector("#cmt-root[data-mode]", state="attached")
         for sel in ("#cmt-reset", "#cmt-hl-toggle", "#cmt-viewport", "#cmt-toast", "#cmt-screen-note"):
             assert page.locator(sel).count() == 0, sel

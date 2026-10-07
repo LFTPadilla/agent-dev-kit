@@ -754,6 +754,22 @@ def main():
         assert p.req("HEAD", "/__review/").body == b"" and p.req("POST", "/__review/").status == 405
         assert call(p.port, "GET", "/__review/").status == 403
 
+    @check("wrapper: the proxy serves the canonical layer at /__review/layer.css and layer.js, and refuses to start without it")
+    def _():
+        layer = SKILL.parent / "mockup-review" / "assets" / "layer"
+        p = started(review())
+        for name, ctype in (("layer.css", "text/css"), ("layer.js", "text/javascript")):
+            r = p.get("/__review/" + name)
+            assert r.status == 200 and r.headers["content-type"].startswith(ctype) and r.body == (layer / name).read_bytes(), (name, r.status)
+            assert call(p.port, "GET", "/__review/" + name).status == 403   # the token gate covers the layer too
+        assert 'src="layer.js"' in p.get("/__review/").text
+        d = TMP / "no-layer" / "live-app-review" / "scripts"   # a copy without the sibling skill mockup-review
+        d.mkdir(parents=True)
+        shutil.copy(PROXY, d / "review-proxy.py")
+        shutil.copytree(SKILL / "assets", d.parent / "assets")
+        r = subprocess.run([sys.executable, str(d / "review-proxy.py"), "--config", str(review() / "review.json"), "--check"], capture_output=True, text=True, timeout=20, env=BASE_ENV)
+        assert r.returncode != 0 and "comment layer not found" in r.stderr and "mockup-review" in r.stderr, r.stderr
+
     @check("wrapper: a </script> in a note or a title cannot end the block, and the JSON round-trips")
     def _():
         evil = "</script><script>alert(1)</script><!-- \u00e9 \u2028 &"

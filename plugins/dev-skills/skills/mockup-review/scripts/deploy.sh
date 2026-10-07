@@ -9,7 +9,8 @@ set -euo pipefail
 umask 077
 
 die() { echo "error: $*" >&2; exit 1; }
-wr() { npm exec --yes wrangler@latest -- "$@"; }
+WRANGLER_VERSION=4.148.0   # pinned: a new major version can change the deploy flags
+wr() { npm exec --yes "wrangler@$WRANGLER_VERSION" -- "$@"; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 assets="$here/../assets"
 
@@ -22,7 +23,7 @@ dir="${1:-}"; name="${2:-}"; temporary=0
 build="${BUILD_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/mockup-review.XXXXXX")}"
 mkdir -p "$build/public"
 if git -C "$build" rev-parse --is-inside-work-tree >/dev/null 2>&1; then die "BUILD_DIR is inside a git repo: $build"; fi
-cp "$dir/index.html" "$build/public/index.html"
+python3 "$here/inject.py" "$dir/index.html" "$build/public/index.html" >&2   # the layer goes in at build time only
 cp "$assets/worker/worker.js" "$build/worker.js"
 today="$(date -u +%F)"
 

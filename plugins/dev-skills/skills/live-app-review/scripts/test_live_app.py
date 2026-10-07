@@ -912,21 +912,12 @@ def run_proxy_frame(browser, tmp, proxy, app, api_srv, review_dir):
     ctx.close()
 
 
-@check("frame template: layer block equals the canonical layer in mockup-review, config declares frame mode, inject.py keeps it current")
+@check("frame template: config declares frame mode, the wrapper loads the layer from /__review and holds no copy")
 def frame_template_test():
     cfg = json.loads(re.search(r'id="cmt-config">(.*?)</script>', FRAME_TEMPLATE, re.S).group(1))
     assert cfg["apiBase"] == "/__review/api/comments" and cfg["frame"]["screens"][0]["src"]
     assert 'id="cmt-frame"' in FRAME_TEMPLATE
-    canonical = MOCKUP / "assets" / "layer" / "layer.html"
-    if not canonical.exists():  # standalone install of this skill: the sibling is absent
-        print(f"SKIP  drift check: {canonical} not found (install mockup-review next to this skill)", flush=True)
-        return
-    assert LAYER.findall(FRAME_TEMPLATE) == [canonical.read_text(encoding="utf-8").strip()], "review-frame.html layer differs from mockup-review/assets/layer/layer.html. Run: python3 mockup-review/scripts/inject.py live-app-review/assets/template/review-frame.html"
-    with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "index.html"
-        f.write_text(FRAME_TEMPLATE, encoding="utf-8")
-        out = subprocess.run([sys.executable, str(MOCKUP / "scripts" / "inject.py"), str(f)], capture_output=True, text=True)
-        assert out.returncode == 0 and "already current" in out.stdout, out
+    assert 'href="layer.css"' in FRAME_TEMPLATE and 'src="layer.js"' in FRAME_TEMPLATE and "cmt:begin" not in FRAME_TEMPLATE
 
 
 def run_proxy(browser, tmp):

@@ -14,6 +14,7 @@ Routes (the proxy listens on 127.0.0.1 only). The first match ends the request:
   any path, after expiry   410 page
   no cookie                403 page
   /__review/               the wrapper page, then static files from the review folder
+  /__review/layer.css      the comment layer (mockup-review/assets/layer), also layer.js
   /__review/meta           app version, expiry time, read-only flag, reset flag (JSON)
   /__review/reset          POST: run the reset command from review.json
   /__review/api/comments   comments API, same contract as assets/worker/worker.js, stored in a JSON file
@@ -52,6 +53,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PREFIX = "/__review"
+# The wrapper page loads the comment layer from these two URLs. The files are the canonical layer of the sibling skill mockup-review.
+LAYER_DIR = Path(__file__).resolve().parent.parent.parent / "mockup-review" / "assets" / "layer"
+LAYER_FILES = {"layer.css": "text/css; charset=utf-8", "layer.js": "text/javascript; charset=utf-8"}
 COOKIE = "review_session"
 COOKIE_AGE = 7 * 24 * 3600
 SESSION_TTL = 600
@@ -811,6 +815,9 @@ class Config:
             html = tpl.read_text(encoding="utf-8")
         except OSError:
             sys.exit(f"wrapper template not found: {tpl}")
+        for name in LAYER_FILES:
+            if not (LAYER_DIR / name).is_file():
+                sys.exit(f"comment layer not found: {LAYER_DIR / name}. live-app-review needs the skill mockup-review next to it")
         cfg = {"project": self.project, "title": self.title, "version": self.version, "reviewNote": self.note,
                "apiBase": PREFIX + "/api/comments", "frame": {"screens": self.screens}}
         blob = json.dumps(cfg, indent=2).replace("<", "\\u003c")  # a "</script>" in a note cannot end the block
@@ -1003,6 +1010,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rel = urllib.parse.unquote(sub)
         if rel == "" or rel.endswith("/"):
             rel += "index.html"
+        if sub in LAYER_FILES:
+            return self.reply(200, (LAYER_DIR / sub).read_bytes(), LAYER_FILES[sub])
         if self.server.wrapper is not None and posixpath.normpath("/" + rel.lstrip("/")) == "/index.html":  # config mode: the wrapper always comes from the template
             return self.reply(200, self.server.wrapper)
         root = self.server.review_dir
@@ -1252,6 +1261,7 @@ def main(argv=None):
     if a.check:
         if not cfg:
             ap.error("--check needs --config")
+        cfg.wrapper()  # the template and the layer files must exist
         print("ok")
         return
     review_dir = Path(a.review_dir).resolve() if a.review_dir else cfg.dir

@@ -27,8 +27,11 @@ from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "scripts"))
+import inject  # noqa: E402  the build step under test
 TEMPLATE = (SKILL / "assets" / "template" / "index.html").read_text(encoding="utf-8")
 EXPECT_TIMEOUT = 8000
+WRANGLER = re.search(r"WRANGLER_VERSION=(\S+)", (SKILL / "scripts" / "deploy.sh").read_text(encoding="utf-8")).group(1)   # one pinned version, set in deploy.sh
 results = []
 
 
@@ -58,7 +61,7 @@ def fixture(version="v1", renamed=False):
 </main>"""
     html = re.sub(r"<!-- proto:begin.*?<!-- proto:end -->", lambda _m: screens, TEMPLATE, flags=re.S)
     cfg = json.dumps({"project": "fix", "title": "Test prototype", "version": version, "reviewNote": "Sample data only."})
-    return re.sub(r'(<script type="application/json" id="cmt-config">).*?(</script>)', lambda m: m.group(1) + cfg + m.group(2), html, flags=re.S)
+    return inject.build(re.sub(r'(<script type="application/json" id="cmt-config">).*?(</script>)', lambda m: m.group(1) + cfg + m.group(2), html, flags=re.S))
 
 
 def free_port():
@@ -617,36 +620,26 @@ def run_ux(browser, base):
         ctx.close()
 
 
-# ---- Layer drift ----
-@check("template: the embedded layer equals the canonical assets/layer/layer.html, and inject.py --check agrees")
-def drift_test():
-    canonical = (SKILL / "assets" / "layer" / "layer.html").read_text(encoding="utf-8").strip()
-    assert re.findall(r"<!-- cmt:begin.*?<!-- cmt:end -->", TEMPLATE, re.S) == [canonical], "index.html layer differs from assets/layer/layer.html. Run: python3 scripts/inject.py assets/template/index.html"
-    out = subprocess.run([sys.executable, str(SKILL / "scripts" / "inject.py"), str(SKILL / "assets" / "template" / "index.html"), "--check"], capture_output=True, text=True)
-    assert out.returncode == 0, out
-    with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "index.html"
-        f.write_text(TEMPLATE.replace("review layer v3", "review layer v0"), encoding="utf-8")
-        bad = subprocess.run([sys.executable, str(SKILL / "scripts" / "inject.py"), str(f), "--check"], capture_output=True, text=True)
-        assert bad.returncode == 1 and f.read_text(encoding="utf-8") != TEMPLATE, bad  # --check fails on drift and writes nothing
-
-
-# ---- inject.py ----
-@check("inject.py upgrades an old layer and is idempotent")
+# ---- Build: the repo template holds a marker, a built page holds the layer ----
+@check("build: the template holds only the marker. inject.py builds the layer in, upgrades an old block, is idempotent, and leaves the rest alone")
 def inject_test():
+    assert "<!-- cmt:layer -->" in TEMPLATE and "window.cmt" not in TEMPLATE and "cmt:begin" not in TEMPLATE
+    layer = (SKILL / "assets" / "layer" / "layer.js").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory() as d:
-        f = Path(d) / "index.html"
-        old = fixture().replace("review layer v2", "review layer v1")
-        old = re.sub(r"(<!-- cmt:begin[^>]*-->).*?(<!-- cmt:end -->)", r"\1<script>/*old*/</script>\2", old, flags=re.S)
-        f.write_text(old, encoding="utf-8")
-        run = lambda: subprocess.run([sys.executable, str(SKILL / "scripts" / "inject.py"), str(f)], capture_output=True, text=True)
-        assert run().returncode == 0
-        new = f.read_text(encoding="utf-8")
-        assert "/*old*/" not in new and "window.cmt" in new
-        assert new.split("<!-- cmt:begin")[0] == old.split("<!-- cmt:begin")[0]  # the rest is untouched
-        assert "already current" in run().stdout
-        f.write_text("<html></html>", encoding="utf-8")
-        assert run().returncode != 0
+        src, out = Path(d) / "index.html", Path(d) / "dist" / "index.html"
+        src.write_text(TEMPLATE, encoding="utf-8")
+        run = lambda *a: subprocess.run([sys.executable, str(SKILL / "scripts" / "inject.py"), *map(str, a)], capture_output=True, text=True)
+        assert run(src, out).returncode == 0
+        built = out.read_text(encoding="utf-8")
+        assert layer in built and built.count("<!-- cmt:begin") == 1 and built.count("window.cmt =") == 1
+        assert built.split("<!-- cmt:begin")[0] == TEMPLATE.split("<!-- cmt:layer -->")[0]   # the rest is untouched
+        assert src.read_text(encoding="utf-8") == TEMPLATE, "the source page must not change when an output file is given"
+        old = re.sub(r"(<!-- cmt:begin[^>]*-->).*?(<!-- cmt:end -->)", r"\1<script>/*old*/</script>\2", built, flags=re.S)
+        src.write_text(old, encoding="utf-8")
+        assert run(src).returncode == 0 and src.read_text(encoding="utf-8") == built   # an old layer is replaced in place
+        assert run(src).returncode == 0 and src.read_text(encoding="utf-8") == built   # and a second run changes nothing
+        src.write_text("<html></html>", encoding="utf-8")
+        assert run(src).returncode != 0   # no marker, no layer
 
 
 # ---- Shared mode ----
@@ -675,7 +668,7 @@ def start_wrangler(tmp):
     port = free_port()
     log = open(tmp / "wrangler.log", "w")
     proc = subprocess.Popen(
-        ["npm", "exec", "--yes", "wrangler@latest", "--", "dev", "--port", str(port), "--ip", "127.0.0.1",
+        ["npm", "exec", "--yes", f"wrangler@{WRANGLER}", "--", "dev", "--port", str(port), "--ip", "127.0.0.1",
          "--inspector-port", str(free_port()), "--persist-to", str(tmp / "state")],
         cwd=build, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         env={**os.environ, "CI": "1", "WRANGLER_SEND_METRICS": "false", "NO_COLOR": "1"})
@@ -920,7 +913,7 @@ Getting User settings...
 └──────────────────┴──────────────────────────────────┘
 """
 STUB_NPM = """#!/usr/bin/env bash
-# Stand-in for: npm exec --yes wrangler@latest -- <wrangler args>
+# Stand-in for: npm exec --yes wrangler@<pinned version> -- <wrangler args>
 shift 4
 echo "$*" >> "$STUB_LOG"
 case "$1" in
@@ -967,6 +960,23 @@ def run_deploy_guard(tmp):
         one = WHOAMI_TWO.format(a=A, b=B).replace(f"│ Second account   │ {B} │\n", "")
         r, _c = deploy(one)
         assert r.returncode == 0 and ".workers.dev/?k=" in r.stdout, (r.stdout, r.stderr)
+
+    @check("deploy.sh: builds the layer into the deployed page only, and pins Wrangler")
+    def _():
+        raw = tmp / "proto-raw"
+        raw.mkdir()
+        (raw / "index.html").write_text(TEMPLATE, encoding="utf-8")
+        n = len(list(tmp.glob("stub-*.log")))
+        (tmp / "whoami.txt").write_text(WHOAMI_TWO.format(a=A, b=B), encoding="utf-8")
+        log = tmp / f"stub-{n}.log"
+        log.touch()
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_WHOAMI": str(tmp / "whoami.txt"), "STUB_LOG": str(log), "BUILD_DIR": str(tmp / f"build-{n}"), "CLOUDFLARE_ACCOUNT_ID": B}
+        r = subprocess.run(["bash", str(SKILL / "scripts" / "deploy.sh"), str(raw), "guard-test"], env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        deployed = (tmp / f"build-{n}" / "public" / "index.html").read_text(encoding="utf-8")
+        assert "window.cmt =" in deployed and "<!-- cmt:layer -->" not in deployed
+        assert (raw / "index.html").read_text(encoding="utf-8") == TEMPLATE, "deploy.sh must not change the source page"
+        assert re.fullmatch(r"\d+\.\d+\.\d+", WRANGLER) and "@latest" not in (SKILL / "scripts" / "deploy.sh").read_text(encoding="utf-8")
 
     @check("deploy.sh: not logged in still stops with exit code 2")
     def _():
