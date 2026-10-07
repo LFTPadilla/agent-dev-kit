@@ -37,8 +37,11 @@ body{display:flex;flex-direction:column}
 // Optional auto-login. review-proxy.py logs in to the app on the server and answers {store:[{type,key,value}]}.
 // This page writes the values into its own storage, which the same-origin iframe shares. Then the layer loads the app.
 // The proxy renews its login when the app token expires. This page asks again every 4 minutes and on window focus.
-// Without a session block in review.json the answer is 404 and nothing happens.
+// Without a session block in review.json the proxy sets session:false in cmt-config, and this page never calls /__review/session.
+var cmtCfg = {};
+try { cmtCfg = JSON.parse(document.getElementById('cmt-config').textContent); } catch (e) { /* no config */ }
 function cmtLogin() {
+  if (cmtCfg.session === false) return Promise.resolve();   // an older proxy sends no flag: then ask, as before
   return fetch('./session', { credentials: 'same-origin', cache: 'no-store' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {

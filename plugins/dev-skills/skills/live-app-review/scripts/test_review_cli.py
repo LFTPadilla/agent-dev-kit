@@ -777,6 +777,20 @@ def _(e):
     assert bad.returncode == 1 and rows["token"]["status"] == "FAIL" and rows["tab:home"]["detail"].startswith("not run"), rows
 
 
+def no_session(c):
+    no_ttl(c)
+    c.pop("session")
+
+
+@named("R7: verify --local with the real proxy and no session block: the tab with no API call of its own has no console error", edit=no_session)
+def _(e):
+    e.env.pop("REVIEW_PROXY_SCRIPT", None)  # the stub proxy has no wrapper page. This test needs the real one
+    assert e.run("up").returncode == 0
+    v = e.run("verify", "--local", "--json", timeout=180)
+    rows = {x["id"]: x for x in json.loads(v.stdout)["checks"]}
+    assert v.returncode == 0 and rows["tab:settings"]["status"] == "PASS", v.stdout   # orders and home call the API without a login: 401 is their own warning
+
+
 @named("verify --local: a paused page in the frame fails (exit 1)", edit=no_ttl)
 def _(e):
     assert e.run("up").returncode == 0
@@ -808,11 +822,12 @@ def _(e):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Doh)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        env = dict(REVIEW_DOH_URL=f"http://127.0.0.1:{srv.server_port}/dns-query")
+        env = dict(REVIEW_DOH_URL=f"http://127.0.0.1:{srv.server_port}/dns-query", REVIEW_VERIFY_WAIT="5")   # R6: 5 s instead of 60 s
         assert e.run("up", "--funnel").returncode == 0
         v = e.run("verify", "--json", env=env, timeout=60)
         assert v.returncode == 1, v.stdout  # nothing speaks TLS on the funnel port here
         rows = {x["id"]: x for x in json.loads(v.stdout)["checks"]}
+        assert re.search(r"waited [3-6] s for Funnel to propagate", rows["gate"]["detail"]), rows["gate"]   # R6: the gate was retried, and the wait is reported
         assert rows["dns"]["status"] == "PASS" and "127.0.0.1" in rows["dns"]["detail"], rows["dns"]
         assert seen["accept"] == "application/dns-json" and f"name={HOST}" in seen["path"] and "type=A" in seen["path"], seen
         assert rows["gate"]["status"] == "FAIL" and rows["tab:home"]["status"] == "FAIL", rows
@@ -821,8 +836,37 @@ def _(e):
         v = e.run("verify", "--json", env=env, timeout=60)
         rows = {x["id"]: x for x in json.loads(v.stdout)["checks"]}
         assert v.returncode == 1 and rows["dns"]["status"] == "FAIL" and "Funnel is off" in rows["dns"]["detail"], rows["dns"]
+        assert "waited" not in rows["dns"]["detail"], "Funnel off: waiting cannot help, so verify does not wait"
     finally:
         srv.shutdown()
+
+
+@check("R6: wait_for_gate retries until the gate passes, and returns the seconds it waited")
+def _():
+    sys.path.insert(0, str(SCRIPTS))
+    import review_verify
+    now, calls = [0.0], []
+    sleep = lambda n: now.__setitem__(0, now[0] + n)  # noqa: E731 - a fake clock: sleeping moves it
+    clock = lambda: now[0]  # noqa: E731
+
+    def late():  # the gate passes on the fourth try
+        calls.append(now[0])
+        return len(calls) >= 4, True
+    assert review_verify.wait_for_gate(late, 60, clock, sleep) == 6.0 and len(calls) == 4, calls
+    def never(retry):
+        def attempt():
+            calls.append(now[0])
+            return False, retry
+        return attempt
+    calls.clear()
+    now[0] = 0.0
+    assert review_verify.wait_for_gate(never(True), 10, clock, sleep) == 10.0 and len(calls) == 6, calls   # never passes: it gives up at the limit
+    calls.clear()
+    now[0] = 0.0
+    assert review_verify.wait_for_gate(never(False), 60, clock, sleep) == 0 and len(calls) == 1   # retry is useless: one try
+    assert review_verify.wait_for_gate(lambda: (True, True), 60, clock, sleep) == 0   # first try ok: no wait
+    assert review_verify.wait_for_gate(never(True), 0, clock, sleep) == 0   # limit 0 (local): one try
+    assert review_verify.GATE_WAIT == 60
 
 
 @named("secrets: token, password and cookie appear only where the spec allows", funnel_port=8443)
@@ -863,7 +907,7 @@ def _(e):
     so, se = v.communicate()
     outs.append(("verify", so, se))
     assert not leaked, "the token is in a process argument"
-    pub = e.run("verify", env=dict(REVIEW_DOH_URL="http://127.0.0.1:9/x"))
+    pub = e.run("verify", env=dict(REVIEW_DOH_URL="http://127.0.0.1:9/x", REVIEW_VERIFY_WAIT="0"))
     outs.append(("verify public", pub.stdout, pub.stderr))
     outs.append(("down", *(lambda d: (d.stdout, d.stderr))(e.run("down"))))
     for name, so, se in outs:

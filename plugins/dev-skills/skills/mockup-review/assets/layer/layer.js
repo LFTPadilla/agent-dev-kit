@@ -68,7 +68,7 @@
   prefs.seen = true;
   let lastSeen = prefs.lastSeen || new Date().toISOString();   // the last time this reviewer opened the panel. Newer comments of other people count as new
   prefs.lastSeen = lastSeen;
-  prefs.mode = prefs.mode || 'comment';
+  prefs.mode = prefs.mode || (CFG.startMode === 'browse' ? 'browse' : 'comment');   // startMode only sets the first visit. A saved choice wins
   write(PKEY, prefs);
   let mode = '', syncMsg = '', statusMsg = '', busy = false;       // mode: '' until detected, then 'local' or 'shared'
   let filter = 'open', viewVer = VERSION, nums = {};
@@ -86,7 +86,7 @@
   // ---- Screens ----
   // Frame mode: tabs come from cmt-config frame.screens and switch the iframe src. The screen id is then "path:" + iframe pathname.
   const sections = FRAME ? [] : [...document.querySelectorAll('[data-screen]')];
-  const screens = FRAME ? (Array.isArray(CFG.frame.screens) ? CFG.frame.screens : []).filter(s => s && s.id && s.src).map(s => ({ id: String(s.id), title: String(s.title || s.id), src: String(s.src), note: str(s.note, 300), highlight: str(s.highlight, 200) }))
+  const screens = FRAME ? (Array.isArray(CFG.frame.screens) ? CFG.frame.screens : []).filter(s => s && s.id && s.src).map(s => ({ id: String(s.id), title: String(s.title || s.id), src: String(s.src), note: str(s.note, 300), highlight: str(s.highlight, 200), prefill: Array.isArray(s.prefill) ? s.prefill.filter(x => x && typeof x === 'object').slice(0, 10) : [] }))
     : sections.map(s => ({ id: s.dataset.screen, title: s.dataset.title || s.dataset.screen }));
   const pathId = p => ('path:' + p).slice(0, 64);
   const routeOf = u => u.pathname + (/^#\//.test(u.hash) ? u.hash : '');   // a hash route such as #/orders is part of the screen
@@ -328,7 +328,7 @@
   const tabs = h('cmt-tabs', { className: 'cmt-ui', role: 'tablist', 'aria-label': 'Screens' },
     ...screens.map(s => h('button', { type: 'button', className: 'cmt-tab', role: 'tab', 'data-id': s.id, onclick: () => showScreen(s.id, true) }, s.title)));
 
-  function setMode(m) { prefs.mode = m; write(PKEY, prefs); closePop(); hideHl(); syncMode(); }
+  function setMode(m) { showHint = false; prefs.mode = m; write(PKEY, prefs); closePop(); hideHl(); syncMode(); }
   function syncMode() {
     const on = prefs.mode === 'comment';
     document.documentElement.classList.toggle('cmt-on', on);
@@ -346,6 +346,7 @@
   function updateNote() {
     note.textContent = !storageOk && mode !== 'shared' ? 'Not saved: browser storage is blocked. Comments stay in this tab only. Use Copy as Markdown before you leave.'
       : showHint && prefs.mode === 'comment' ? 'Comment mode is on. Click anything to comment. Press C for Browse mode.' + (CFG.reviewNote ? ' ' + CFG.reviewNote : '')
+      : showHint && prefs.mode === 'browse' ? 'Press C or click Comment to leave feedback.' + (CFG.reviewNote ? ' ' + CFG.reviewNote : '')
       : '';
   }
   function updateStatus(s) {
@@ -378,7 +379,10 @@
     started = true;
     navigating = Date.now() + 8000;   // the poll ignores the old page until the new one loads
     screen = id;
+    let same = false;
+    try { const a = new URL(frameEl.contentWindow.location.href), b = new URL(src); same = a.href !== b.href && a.href.split('#')[0] === b.href.split('#')[0]; } catch (e) { /* not readable */ }
     frameEl.src = src;
+    if (same) navigating = 0;   // only the hash changes: the browser fires no load event, so do not wait for one
     render();
   }
   function syncFrame() { // runs on load and every 500 ms: follows full loads and client-side history changes
@@ -391,6 +395,7 @@
     const fresh = bindFrame(d);
     if (pathId(p) !== screen) { screen = pathId(p); closePop(); render(); }
     else if (fresh) relayout();   // a new document: its anchors exist now
+    maybePrefill(d);
   }
   function onFrameLoad() {
     navigating = 0;
@@ -476,11 +481,80 @@
       }
     } catch (e) { /* the document is gone */ }
   }
+  // ---- Frame mode: prefill. A screen can fill the app's search box by itself, so the reviewer does not meet an empty page ----
+  // Each step is { selector, value, submit, delayMs, waitForSelector } or { click, waitForSelector }. It runs once each time the reviewer arrives at the screen.
+  let pfRun = null, pfMsg = { id: '', text: '' }, synth = false;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  function pfSay(id, text) { pfMsg = { id, text }; updateFrameUi(); }
+  async function pfWait(d, sel, run) { // the element, or null after 15 s, on a bad selector, or when this run is over
+    for (const end = Date.now() + 15000; Date.now() < end && pfRun === run && boundDoc === d;) {
+      try { const el = d.querySelector(sel); if (el) return el; } catch (e) { return null; }
+      await sleep(100);
+    }
+    return null;
+  }
+  const pfKey = (w, el, type, key, code, kc) => el.dispatchEvent(new w.KeyboardEvent(type, { key, code, keyCode: kc, which: kc, charCode: type === 'keypress' ? kc : 0, bubbles: true, cancelable: true }));
+  async function pfType(w, el, text) { // key events, then an input event with the native setter: React and Reflex ignore a plain el.value = ...
+    const set = Object.getOwnPropertyDescriptor(el.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype, 'value').set;
+    el.focus();
+    const chars = [...text];
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i], code = /[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /\d/.test(ch) ? 'Digit' + ch : '', kc = ch.toUpperCase().charCodeAt(0);
+      pfKey(w, el, 'keydown', ch, code, kc);
+      pfKey(w, el, 'keypress', ch, code, kc);
+      set.call(el, chars.slice(0, i + 1).join(''));
+      el.dispatchEvent(new w.InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
+      pfKey(w, el, 'keyup', ch, code, kc);
+      await sleep(10);
+    }
+    el.dispatchEvent(new w.Event('change', { bubbles: true }));
+  }
+  function pfSubmit(w, el, how) {
+    if (how === 'none') return;
+    const [key, kc] = how === 'Tab' ? ['Tab', 9] : ['Enter', 13];
+    for (const t of key === 'Enter' ? ['keydown', 'keypress', 'keyup'] : ['keydown', 'keyup']) pfKey(w, el, t, key, key, kc);
+    if (key === 'Tab') el.blur();
+  }
+  async function runPrefill(s, d) {
+    const run = pfRun = {}, w = d.defaultView, live = () => pfRun === run && boundDoc === d;
+    let failed = '';
+    pfSay(s.id, 'Loading sample data…');
+    try {
+      for (const st of s.prefill) {
+        const sel = String(st.click || st.selector || ''), el = await pfWait(d, sel, run);
+        if (!live()) return;
+        if (!el) { failed = sel; break; }
+        if (st.click) {
+          synth = true;
+          try { el.focus(); for (const t of ['mousedown', 'mouseup', 'click']) el.dispatchEvent(new w.MouseEvent(t, { bubbles: true, cancelable: true, view: w, button: 0 })); } finally { synth = false; }
+        } else {
+          await pfType(w, el, String(st.value == null ? '' : st.value));
+          await sleep(Math.min(10000, Math.max(0, +st.delayMs || 0)));
+          if (!live()) return;
+          pfSubmit(w, el, st.submit || 'Enter');
+        }
+        if (st.waitForSelector) {
+          const ok = await pfWait(d, String(st.waitForSelector), run);
+          if (!live()) return;
+          if (!ok) { failed = st.waitForSelector; break; }
+        }
+      }
+    } catch (e) { failed = failed || 'the app'; }
+    finally { if (pfRun === run) { pfRun = null; pfSay(s.id, failed ? 'Sample data did not load (' + failed + ' not found). Reload this tab to try again.' : ''); } }
+  }
+  let pfSeen = { doc: null, id: '' };
+  function maybePrefill(d) { // called by every poll. It starts once for each arrival at a screen: a new document, or another screen in the same document
+    const s = screenOf(screen), id = s ? s.id : '';
+    if (pfSeen.doc === d && pfSeen.id === id) return;
+    pfSeen = { doc: d, id };
+    if (s && s.prefill.length) runPrefill(s, d);
+  }
   function updateFrameUi() {
     if (!FRAME) return;
     const s = screenOf(screen);
-    screenNote.textContent = (s && s.note) || '';
-    screenNote.hidden = !(s && s.note);
+    const nt = [s && pfMsg.id === s.id ? pfMsg.text : '', s && s.note].filter(Boolean).join(' ');
+    screenNote.textContent = nt;
+    screenNote.hidden = !nt;
     bHl.hidden = !(s && s.highlight);
     bHl.setAttribute('aria-pressed', prefs.highlight !== false);
     bReset.hidden = !(meta && meta.resetEnabled === true);
@@ -865,6 +939,7 @@
   function onMove(e) { if (!hov) requestAnimationFrame(drawHover); hov = { t: e.target, x: e.clientX, y: e.clientY }; }
   const onOut = e => { if (!e.relatedTarget) hideHl(); };   // the pointer left the window or the iframe
   function onClick(e) {
+    if (synth) return;   // a click that the prefill sends is the app's, not a comment
     const t = e.target;
     if (!isEl(t) || t.closest('.cmt-ui') || (FRAME && t.ownerDocument === document)) return;
     if (prefs.mode !== 'comment') { closePop(); return; }

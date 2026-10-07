@@ -26,6 +26,8 @@
 | The app shows its login page inside the iframe | The `store` key in `session` does not match the key the app reads |
 | Pins vanish after a deploy of the app | The element path changed. Give stable elements an `id`. Raise `reviewVersion` |
 | `verify` row says `Chromium not found` | Set `CHROMIUM` to the browser path |
+| A tab shows `Sample data did not load (...)` | The `prefill` selector did not match within 15 s. Open the page in a browser, copy a stable selector, and fix `prefill`. Prefer `id`, `placeholder`, or `role` over generated class names |
+| `verify` says `waited N s for Funnel to propagate` and still fails | Funnel was not reachable for 60 s. Run `tailscale funnel status`, then run `review.py verify` again |
 
 ## Known limits
 
@@ -40,7 +42,7 @@
 9. A new pin shows a number from the browser until the next sync (20 seconds). Then the proxy sets the final number.
 10. The proxy has no cap on open connections. It only closes silent ones after the idle timeout.
 11. The read-only toast needs the app to call `fetch` or `XMLHttpRequest` after the iframe loads.
-12. Public `verify` connects to a real TLS port. Only the DNS step and `verify --local` have automatic tests.
+12. Public `verify` connects to a real TLS port. Only the DNS step, the retry logic, and `verify --local` have automatic tests.
 13. The layer is two files from the sibling skill `mockup-review`. A copy of this skill alone does not run.
 
 ## Tests

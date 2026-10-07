@@ -193,6 +193,21 @@ def render_tab(cdp, base, token, screen, shots):
             pass
 
 
+GATE_WAIT = 60   # seconds a public verify keeps trying the gate. REVIEW_VERIFY_WAIT overrides it
+GATE_STEP = 2
+
+
+def wait_for_gate(attempt, limit, clock=time.time, sleep=time.sleep):
+    """Call attempt() until it returns done, or it says retry is useless, or limit seconds pass. Returns the seconds waited."""
+    t0 = clock()
+    while True:
+        done, retry = attempt()
+        waited = clock() - t0
+        if done or not retry or waited + GATE_STEP > limit:
+            return waited
+        sleep(GATE_STEP)
+
+
 def run(cfg, st, token, local, as_json, shots):
     rows, cookie = [], [None]
 
@@ -203,27 +218,11 @@ def run(cfg, st, token, local, as_json, shots):
         rows.append({"id": cid, "status": status, "detail": detail})
 
     host, fport, pport = st.get("publicHost"), (st.get("funnel") or {}).get("port", 443), st["proxyPort"]
-    ip = None
+    ip = mk = None
     if local:
         base, mk = f"http://127.0.0.1:{pport}", lambda: http.client.HTTPConnection("127.0.0.1", pport, timeout=15)
     else:
         base = f"https://{host}" + ("" if fport == 443 else f":{fport}")
-        mk = None
-        try:
-            fs = st.get("funnel") or {}
-            if not fs.get("on") or not host:
-                raise ValueError("Funnel is off for this review. Use --local, or run: review.py up --funnel")
-            url = os.environ.get("REVIEW_DOH_URL", DOH)
-            url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"name": host, "type": "A"})
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/dns-json"}), timeout=10) as r:
-                ans = json.loads(r.read())
-            ip = next(a["data"] for a in ans.get("Answer", []) if a.get("type") == 1)
-            add("dns", "PASS", f"{host} resolves to {ip}")
-            mk = lambda: _Tls(host, fport, ip, timeout=15)
-        except StopIteration:
-            add("dns", "FAIL", f"no A record for {host}")
-        except Exception as e:  # noqa: BLE001 - any failure is one FAIL row
-            add("dns", "FAIL", str(e) if isinstance(e, ValueError) else f"DNS lookup failed: {type(e).__name__}")
 
     def get(path, headers=None):
         c = mk()
@@ -235,12 +234,50 @@ def run(cfg, st, token, local, as_json, shots):
         finally:
             c.close()
 
-    ok = mk is not None
-    reason = "an earlier check failed"
-    if ok:
+    gate = {"reached": False, "ok": False, "reason": "an earlier check failed"}
+
+    def attempt():
+        """One try of dns (public only) and the gate. Returns (done, retry). Funnel needs time to propagate after it turns on, so a public miss may pass later."""
+        nonlocal ip, mk
+        del rows[:]
+        gate.update(reached=False, ok=False, reason="an earlier check failed")
+        if not local:
+            try:
+                fs = st.get("funnel") or {}
+                if not fs.get("on") or not host:
+                    raise ValueError("Funnel is off for this review. Use --local, or run: review.py up --funnel")
+                url = os.environ.get("REVIEW_DOH_URL", DOH)
+                url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"name": host, "type": "A"})
+                with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/dns-json"}), timeout=10) as r:
+                    ans = json.loads(r.read())
+                ip = next(a["data"] for a in ans.get("Answer", []) if a.get("type") == 1)
+                add("dns", "PASS", f"{host} resolves to {ip}")
+                mk = lambda: _Tls(host, fport, ip, timeout=15)
+            except StopIteration:
+                mk = None
+                add("dns", "FAIL", f"no A record for {host}")
+            except Exception as e:  # noqa: BLE001 - any failure is one FAIL row
+                mk = None
+                add("dns", "FAIL", str(e) if isinstance(e, ValueError) else f"DNS lookup failed: {type(e).__name__}")
+                if isinstance(e, ValueError):
+                    return False, False   # Funnel is off: waiting does not help
+        if mk is None:
+            return False, True
         try:
             r, _ = get("/__review/")
-            add("gate", "PASS" if r.status == 403 else "FAIL", f"HTTP {r.status} without a token" + ("" if r.status == 403 else ", expected 403"))
+            gate.update(reached=True, ok=r.status == 403)
+            add("gate", "PASS" if gate["ok"] else "FAIL", f"HTTP {r.status} without a token" + ("" if gate["ok"] else ", expected 403"))
+        except (OSError, http.client.HTTPException) as e:
+            gate["reason"] = f"connection failed: {type(e).__name__}"
+            add("gate", "FAIL", gate["reason"])
+        return gate["ok"], True
+
+    waited = wait_for_gate(attempt, 0 if local else float(os.environ.get("REVIEW_VERIFY_WAIT", GATE_WAIT)))
+    if waited >= 1:
+        rows[-1]["detail"] += f" (waited {int(waited)} s for Funnel to propagate)"
+    ok, reason = gate["reached"], gate["reason"]
+    if ok:
+        try:
             r, _ = get("/__review/?t=" + urllib.parse.quote(token))
             sc = next((v for k, v in r.getheaders() if k.lower() == "set-cookie" and v.startswith(COOKIE + "=")), "")
             cookie[0] = sc.split(";", 1)[0].split("=", 1)[1] if sc else None
@@ -265,14 +302,13 @@ def run(cfg, st, token, local, as_json, shots):
         except (OSError, http.client.HTTPException) as e:
             ok = False
             reason = f"connection failed: {type(e).__name__}"
-            if not any(r["id"] == "gate" for r in rows):
-                add("gate", "FAIL", reason)
             for cid in ("token", "headers"):
                 if not any(r["id"] == cid for r in rows):
                     add(cid, "FAIL", "not run: " + reason)
     else:
         for cid in ("gate", "token", "headers"):
-            add(cid, "FAIL", "not run: " + reason)
+            if not any(r["id"] == cid for r in rows):
+                add(cid, "FAIL", "not run: " + reason)
     shots.mkdir(parents=True, exist_ok=True)
     screens = cfg["frame"]["screens"]
     chrome = find_chromium()

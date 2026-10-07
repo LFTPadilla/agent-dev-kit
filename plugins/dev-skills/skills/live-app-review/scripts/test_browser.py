@@ -85,7 +85,7 @@ SCREENS = [
     {"id": "settings", "title": "Settings", "src": "/settings", "note": "Saving is blocked in this review.", "highlight": "#save-settings"},
     {"id": "errors", "title": "Errors", "src": "/errors"},
 ]
-PAGES = {"/": "index.html", "/orders": "orders.html", "/settings": "settings.html", "/errors": "errors.html"}
+PAGES = {"/": "index.html", "/orders": "orders.html", "/settings": "settings.html", "/errors": "errors.html", "/search": "search.html"}
 
 
 # ---- Stub of the proxy ----
@@ -101,6 +101,8 @@ class Stub:
         self.resets = []            # headers of every POST /__review/reset
         self.reset_answer = (200, {"ok": True, "durationMs": 5})
         self.sessions = 0
+        self.has_session = True     # like a review.json with a session block: the wrapper then calls /__review/session
+        self.start_mode = None
         stub = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -132,6 +134,10 @@ class Stub:
             def wrapper(self):
                 cfg = {"project": "fixture-review", "title": "Fixture shop review", "version": "v1", "reviewNote": "Sample data only.",
                        "apiBase": "/__review/api/comments", "frame": {"screens": stub.screens}}
+                if stub.has_session is not None:   # None plays an older proxy: it sends no flag
+                    cfg["session"] = stub.has_session
+                if stub.start_mode:
+                    cfg["startMode"] = stub.start_mode
                 text = json.dumps(cfg).replace("<", "\\u003c")
                 html = FRAME_TEMPLATE.read_text(encoding="utf-8")
                 html = re.sub(r'(<script type="application/json" id="cmt-config">).*?(</script>)', lambda m: m.group(1) + text + m.group(2), html, count=1, flags=re.S)
@@ -836,6 +842,155 @@ def run_layer(browser):
         ctx.close()
         s2.close()
 
+    # ---- Prefill, start mode, and no session call ----
+    SEARCH = [
+        {"id": "plain", "title": "Plain", "src": "/search#/plain"},
+        {"id": "sx", "title": "Search", "src": "/search#/a", "note": "Open the Churn tab.",
+         "prefill": [{"selector": "#client-search", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}]},
+        {"id": "keys", "title": "Keys", "src": "/search#/k",
+         "prefill": [{"selector": "#key-search", "value": "Marrowdale", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}]},
+        {"id": "brag", "title": "Brag", "src": "/search#/brag",
+         "prefill": [{"selector": "#client-search", "value": "Tessellate", "delayMs": 2000, "waitForSelector": "#loaded"},
+                     {"click": "#brag-tab", "waitForSelector": "#brag-panel:not([hidden])"}]},
+        {"id": "none", "title": "None", "src": "/search#/none",
+         "prefill": [{"selector": "#client-search", "value": "Quill", "submit": "none"}]},
+        {"id": "gone", "title": "Gone", "src": "/search#/gone", "prefill": [{"selector": "#nope", "value": "x"}]},
+    ]
+
+    def open_search(stub_, first="plain"):
+        ctx = new_ctx()
+        page = ctx.new_page()
+        page.errors = []
+        page.on("pageerror", lambda e: page.errors.append(str(e)))
+        page.goto(stub_.base + "/__review/#screen=" + first)
+        page.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        wait_frame(page, "/search")
+        return ctx, page
+
+    def flog(page):
+        return page.query_selector("#cmt-frame").content_frame().evaluate("() => [window.__log, document.getElementById('client-search').value, document.getElementById('key-search').value]")
+
+    @check("prefill: a React-like search page loads sample data. It runs once per arrival, never on a screen without prefill, and also after a hash-only tab switch")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2)
+        page.wait_for_timeout(3000)
+        log, v1, v2 = flog(page)
+        assert log["enter"] == 0 and v1 == "" and v2 == "", "the plain screen has no prefill: nothing was typed"
+        expect(page.locator("#cmt-screen-note")).to_be_hidden()
+        tab(page, "Search")
+        note = page.locator("#cmt-screen-note")
+        expect(note).to_contain_text("Loading sample data…", timeout=3000)   # the tab switch changes only the hash: no load event, so no 8 s wait
+        expect(note).to_contain_text("Open the Churn tab.")
+        expect(frame_of(page).locator("#loaded")).to_have_text("Loaded Quillfeather", timeout=8000)
+        expect(note).to_have_text("Open the Churn tab.", timeout=EXPECT_TIMEOUT)
+        page.wait_for_timeout(2500)   # five more polls
+        log, v1, _v2 = flog(page)
+        assert log["enter"] == 1 and v1 == "Quillfeather", (log, v1)
+        tab(page, "Plain")   # leave the screen and come back: it fills again, so the tab shows its own data
+        page.wait_for_timeout(1200)
+        tab(page, "Search")
+        page.wait_for_function("() => document.getElementById('cmt-frame').contentWindow.__log.enter === 2", timeout=8000)
+        assert page.errors == [], page.errors
+        ctx.close()
+        s2.close()
+
+    @check("prefill: a page that reacts only to key events and a debounce also loads")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2, "keys")
+        expect(frame_of(page).locator("#loaded")).to_have_text("Loaded Marrowdale", timeout=10000)
+        ctx.close()
+        s2.close()
+
+    @check("prefill: steps run in order, and a click step works in Comment mode without a comment composer")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2, "brag")
+        assert pref(page, "mode") == "comment"
+        expect(frame_of(page).locator("#brag-panel")).to_be_visible(timeout=10000)
+        assert frame_of(page).locator("#loaded").inner_text() == "Loaded Tessellate"
+        log = flog(page)[0]
+        assert log["mousedown"] == 1 and log["clicks"] == 1, log
+        expect(page.locator("#cmt-screen-note")).to_be_hidden(timeout=EXPECT_TIMEOUT)
+        assert page.locator(".cmt-pop").count() == 0, "the click belongs to the app"
+        ctx.close()
+        s2.close()
+
+    @check("prefill: submit none types the value and sends no Enter")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2, "none")
+        page.wait_for_function("() => document.getElementById('cmt-frame').contentDocument.getElementById('client-search').value === 'Quill'", timeout=8000)
+        page.wait_for_timeout(2500)
+        log, v1, _v2 = flog(page)
+        assert log["enter"] == 0 and v1 == "Quill", (log, v1)
+        ctx.close()
+        s2.close()
+
+    @check("prefill: a selector that never appears gives a short warning after 15 s")
+    def _():
+        s2 = Stub()
+        s2.screens = copy.deepcopy(SEARCH)
+        ctx, page = open_search(s2, "gone")
+        note = page.locator("#cmt-screen-note")
+        expect(note).to_have_text("Loading sample data…", timeout=3000)
+        expect(note).to_contain_text("Sample data did not load (#nope not found)", timeout=20000)
+        assert page.errors == [], page.errors
+        ctx.close()
+        s2.close()
+
+    @check("start mode: browse starts in Browse mode with the new hint. A saved choice wins. The default stays Comment")
+    def _():
+        s2 = Stub()
+        s2.start_mode = "browse"
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        assert pref(page, "mode") == "browse"
+        expect(page.locator(".cmt-note")).to_contain_text("Press C or click Comment to leave feedback.", timeout=EXPECT_TIMEOUT)
+        frame_of(page).locator("#home-text").click()
+        assert page.locator(".cmt-pop").count() == 0, "Browse mode: a click comments nothing"
+        page.get_by_role("button", name="Comment", exact=True).click()
+        assert pref(page, "mode") == "comment"
+        expect(page.locator(".cmt-note")).not_to_contain_text("Press C or click Comment")
+        page.reload()
+        page.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        assert pref(page, "mode") == "comment", "the saved choice wins"
+        ctx.close()
+        ctx = new_ctx()
+        page = open_review(ctx, stub)
+        assert pref(page, "mode") == "comment", "no startMode: Comment, as before"
+        ctx.close()
+        s2.close()
+
+    @check("R7: without a session block the wrapper never calls /__review/session. With one, or from an older proxy, it does")
+    def _():
+        s2 = Stub()
+        s2.has_session = False
+        ctx = new_ctx()
+        page = open_review(ctx, s2)
+        page.wait_for_timeout(500)
+        assert s2.sessions == 0 and page.errors == [], (s2.sessions, page.errors)
+        ctx.close()
+        s2.close()
+        s3 = Stub()
+        ctx = new_ctx()
+        open_review(ctx, s3)
+        assert s3.sessions >= 1, "with a session block the wrapper still logs in"
+        ctx.close()
+        s3.close()
+        s4 = Stub()
+        s4.has_session = None
+        ctx = new_ctx()
+        open_review(ctx, s4)
+        assert s4.sessions >= 1, "an older proxy sends no flag: the wrapper asks, as before"
+        ctx.close()
+        s4.close()
+
     # ---- Static mockup mode ----
     @check("static mockup: the new frame-mode UI does not exist and window.cmt stays the same")
     def _():
@@ -860,12 +1015,14 @@ LOGIN = {"login": {"route": "/api", "method": "POST", "path": "/api/v1/auth/toke
          "store": [{"type": "localStorage", "key": "app_token", "value": "{token}"}, {"type": "cookie", "key": "app_session", "value": "{token}"}]}
 
 
-def live_proxy(tmp, name, project, screens, app, api_srv):
+def live_proxy(tmp, name, project, screens, app, api_srv, session=LOGIN):
     """review-proxy.py as a child process with a review.json that routes to the stub app and the stub login API."""
     d = tmp / name
     d.mkdir()
-    cfg = {"project": project, "title": "Frame test", "reviewNote": "Sample data only.", "readOnly": False, "session": LOGIN, "frame": {"screens": screens},
+    cfg = {"project": project, "title": "Frame test", "reviewNote": "Sample data only.", "readOnly": False, "frame": {"screens": screens},
            "routes": {"/": f"http://127.0.0.1:{app.server_address[1]}", "/api": f"http://127.0.0.1:{api_srv.server_address[1]}"}}
+    if session:
+        cfg["session"] = session
     (d / "review.json").write_text(json.dumps(cfg), encoding="utf-8")
     token, port = "rv-" + secrets.token_urlsafe(24), free_port()
     out, err = tmp / f"{name}.out", tmp / f"{name}.err"
@@ -897,6 +1054,7 @@ def run_frame(browser, tmp):
     home, orders = {"id": "home", "title": "Home", "src": "/"}, {"id": "orders", "title": "Orders", "src": "/orders"}
     proxy = live_proxy(tmp, "main", "frame-fix", [home, orders], app, api_srv)
     numpx = live_proxy(tmp, "num", "num-fix", [home], app, api_srv)
+    nosess = live_proxy(tmp, "nosess", "nosess-fix", [home], app, api_srv, session=None)
     ctx = browser.new_context(viewport={"width": 1000, "height": 900})
     state = {}
     fl = lambda page: page.frame_locator("#cmt-frame")
@@ -928,6 +1086,27 @@ def run_frame(browser, tmp):
         state["page"] = page
 
     page = state["page"]
+
+    @check("R7: the real proxy without a session block. No /__review/session request, no console error")
+    def _():
+        p = ctx.new_page()
+        asked, errs = [], []
+        p.on("request", lambda r: asked.append(r.url) if "/__review/session" in r.url else None)
+        p.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        p.goto(f"{nosess.base}/__review/?t={nosess.token}")
+        p.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        expect(fl(p).locator("#home-title")).to_be_visible(timeout=EXPECT_TIMEOUT)
+        p.wait_for_timeout(500)
+        assert asked == [] and errs == [], (asked, errs)
+        p.close()
+        q = ctx.new_page()   # the proxy with a session block still gets its auto-login
+        asked = []
+        q.on("request", lambda r: asked.append(r.url) if "/__review/session" in r.url else None)
+        q.goto(f"{proxy.base}/__review/?t={proxy.token}")
+        q.wait_for_selector("#cmt-root[data-mode]", state="attached")
+        expect(fl(q).locator("#home-title")).to_be_visible(timeout=EXPECT_TIMEOUT)
+        assert asked, "the auto-login call is still made"
+        q.close()
 
     @check("frame: hover outlines an element inside the iframe")
     def _():
@@ -1146,7 +1325,7 @@ def run_frame(browser, tmp):
                 for s in secrets_ + ([] if f.suffix == ".out" else [proxy.token]):
                     assert s.encode() not in data, (f.name, "holds a secret")
     ctx.close()
-    for p in (proxy, numpx):
+    for p in (proxy, numpx, nosess):
         p.stop()
     app.shutdown()
     api_srv.shutdown()

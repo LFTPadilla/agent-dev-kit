@@ -53,7 +53,9 @@ Put it in a review folder. Paths in it resolve against that folder. Unknown keys
 }
 ```
 
-`tests/fixtures/review.json` uses every key. `references/config.md` explains each key, the env file, the token, mocks, read-only, expiry, and reset.
+`tests/fixtures/review.json` uses nearly every key. `references/config.md` explains each key, the env file, the token, mocks, read-only, expiry, reset, `startMode`, and `prefill`.
+
+Two keys help a reviewer who meets an empty page. `frame.screens[].prefill` types sample data into the app, for example in a search box. `startMode: "browse"` opens the review in Browse mode.
 
 ## Commands
 
@@ -65,7 +67,7 @@ All commands take `-C <review folder>`. Without it, they use the current folder.
 | `review.py up [--funnel \| --no-funnel]` | Runs preflight, starts everything, prints the status table and the share link once |
 | `review.py status [--json]` | Shows each component, its state, and the time left. Exit code 1 when one is not healthy |
 | `review.py logs [NAME] [-n N] [-f]` | Shows the log of `proxy`, `watchdog`, or an app |
-| `review.py verify [--local]` | Opens the link like a reviewer. Loads each tab in headless Chromium and saves one PNG per tab |
+| `review.py verify [--local]` | Opens the link like a reviewer. Loads each tab in headless Chromium and saves one PNG per tab. A public verify retries the gate check for up to 60 s, because Funnel needs time to start. It reports the wait. `REVIEW_VERIFY_WAIT` (seconds) changes the limit |
 | `review.py link` | Prints the share link again |
 | `review.py down` | Turns Funnel off, stops the watchdog, the proxy, and the managed apps. It is safe to run twice |
 | `uv run --with playwright python SKILL/scripts/test_browser.py` | Browser tests: the layer, the proxy, and the whole stack |
@@ -109,7 +111,7 @@ Exit codes: 0 success, 1 a check failed, 2 usage or invalid config, 3 security r
 
 ## References
 
-1. `references/config.md`: every `review.json` key, the env file, the token, mocks, read-only, expiry, app version, reset.
+1. `references/config.md`: every `review.json` key, the env file, the token, mocks, read-only, expiry, app version, reset, prefill, start mode.
 2. `references/proxy-and-frame.md`: how frame mode works, the proxy rules, how `up` and `down` behave.
 3. `references/limits-and-troubleshooting.md`: the full troubleshooting table and the known limits.
 4. `../mockup-review/references/layer.md`: the comment layer (keys, reactions, pin numbers).

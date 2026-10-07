@@ -33,6 +33,15 @@ The layer is two files: `assets/layer/layer.css` and `assets/layer/layer.js`. Bo
 5. Every comment and reply takes the reactions 👍 ✅ 👀 ❤️ 🎉 ❓. A click toggles your reaction. The title of a chip lists the names. The 😀 button in a text box inserts an emoji at the cursor.
 6. The export shows reactions after each item, for example `[👍 2 · ✅ 1]`.
 
+## Config keys that the layer reads
+
+The layer reads `cmt-config`. `live-app-review` builds it from `review.json`. A static mockup holds it in the page.
+
+| Key | Meaning |
+|---|---|
+| `startMode` | `"comment"` (default) or `"browse"`. The mode of a reviewer on the first visit. A saved choice wins. With `"browse"`, the one-time hint says `Press C or click Comment to leave feedback.` |
+| `frame.screens[].prefill` | Frame mode only. Steps that fill the app, such as a search box. See `live-app-review/references/config.md` |
+
 ## window.cmt
 
 The layer sets `window.cmt` with `exportMarkdown()`, `exportJSON()`, `importJSON(obj)`, `mode()`, `screen()`, `meta()`, and `viewport()`.

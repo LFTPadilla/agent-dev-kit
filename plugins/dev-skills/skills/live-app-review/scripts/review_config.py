@@ -76,15 +76,38 @@ def parse_time(v):
     return d.replace(tzinfo=timezone.utc) if d.tzinfo is None else d.astimezone(timezone.utc)
 
 
+def _prefill(steps, where):
+    """A prefill step types a value into an element ({selector, value, ...}) or clicks one ({click}). Steps run in order."""
+    if not isinstance(steps, list) or len(steps) > 10:
+        die(2, f"{where} must be a list of at most 10 steps")
+    for i, st in enumerate(steps):
+        w = f"{where}[{i}]"
+        if isinstance(st, dict) and "click" in st:
+            _keys(st, ["click", "waitForSelector"], w)
+            _str(st, "click", w + ".", hi=200)
+        else:
+            _keys(st, ["selector", "value", "submit", "delayMs", "waitForSelector"], w)
+            _str(st, "selector", w + ".", hi=200)
+            _str(st, "value", w + ".", hi=200)
+            if st.get("submit", "Enter") not in ("Enter", "Tab", "none"):
+                die(2, f'{w}.submit must be "Enter", "Tab" or "none"')
+            _num(st, "delayMs", w + ".", 0, 0, 10000)
+        if "waitForSelector" in st:
+            _str(st, "waitForSelector", w + ".", hi=200)
+
+
 def validate(raw):
     """Return a normalized copy of review.json. Exit 2 for a bad file, exit 3 for a security refusal."""
-    top = ["project", "title", "reviewVersion", "reviewNote", "publicHost", "funnel", "proxy", "apps", "routes", "session", "readOnly",
+    top = ["project", "title", "reviewVersion", "reviewNote", "publicHost", "startMode", "funnel", "proxy", "apps", "routes", "session", "readOnly",
            "allowWrite", "mocks", "mocksFile", "expiresAt", "ttl", "appVersion", "reset", "frame"]
     _keys(raw, top, "review.json")
     c = {"project": _str(raw, "project", "", rx=r"[a-z0-9][a-z0-9-]{0,63}")}
     c["title"] = _str(raw, "title", "", default=c["project"], hi=120)
     c["reviewVersion"] = _str(raw, "reviewVersion", "", default="v1", hi=20)
     c["reviewNote"] = _str(raw, "reviewNote", "", default="", lo=0, hi=300)
+    c["startMode"] = raw.get("startMode", "comment")
+    if c["startMode"] not in ("browse", "comment"):
+        die(2, 'startMode must be "browse" or "comment"')
     ph = raw.get("publicHost")
     if ph is not None:
         ph = _str(raw, "publicHost", "", rx=r"[A-Za-z0-9.-]+")
@@ -201,7 +224,7 @@ def validate(raw):
     ids = set()
     for i, s in enumerate(scr):
         w = f"frame.screens[{i}]"
-        _keys(s, ["id", "title", "src", "note", "highlight"], w)
+        _keys(s, ["id", "title", "src", "note", "highlight", "prefill"], w)
         sid = _str(s, "id", w + ".", rx=r"[a-z0-9][a-z0-9_-]{0,31}")
         if sid in ids:
             die(2, f"{w}: duplicate id {sid}")
@@ -212,6 +235,7 @@ def validate(raw):
             die(2, f"{w}.src must start with a single /")
         _str(s, "note", w + ".", default="", lo=0, hi=300)
         _str(s, "highlight", w + ".", default="", lo=0, hi=200)
+        _prefill(s.get("prefill", []), w + ".prefill")
     c["frame"] = {"screens": [dict(s, title=s.get("title", s["id"])) for s in scr]}
     argvs = [(f"app {a['name']}", a["command"]) for a in c["apps"] if a["command"]] + ([("reset.command", r["command"])] if r else [])
     if isinstance(av, dict):

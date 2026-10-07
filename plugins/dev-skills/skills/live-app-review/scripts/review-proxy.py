@@ -716,6 +716,7 @@ class Config:
         rs = c["reset"]
         self.reset = rs and {"argv": rs["command"], "cwd": (self.dir / rs.get("cwd", ".")).resolve(), "timeout": rs.get("timeoutSeconds", 120)}
         self.screens = c["frame"]["screens"]
+        self.start_mode = c["startMode"]
 
     def wrapper(self):  # the wrapper page: the template with this review's cmt-config
         tpl = Path(__file__).resolve().parent.parent / "assets" / "template" / "review-frame.html"
@@ -727,7 +728,7 @@ class Config:
             if not (LAYER_DIR / name).is_file():
                 sys.exit(f"comment layer not found: {LAYER_DIR / name}. live-app-review needs the skill mockup-review next to it")
         cfg = {"project": self.project, "title": self.title, "version": self.version, "reviewNote": self.note,
-               "apiBase": PREFIX + "/api/comments", "frame": {"screens": self.screens}}
+               "apiBase": PREFIX + "/api/comments", "startMode": self.start_mode, "session": bool(self.session), "frame": {"screens": self.screens}}
         blob = json.dumps(cfg, indent=2).replace("<", "\\u003c")  # a "</script>" in a note cannot end the block
         html, n = CONFIG_BLOCK.subn(lambda m: m.group(1) + "\n" + blob + "\n" + m.group(3), html, count=1)
         if n != 1:

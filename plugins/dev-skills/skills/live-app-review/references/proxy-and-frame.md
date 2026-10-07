@@ -21,8 +21,9 @@ The proxy serves the layer files from `../mockup-review/assets/layer/`. It refus
 3. The screen id is `path:` plus the iframe pathname. A hash route that starts with `#/` is part of it.
 4. A tab loads its `src`. The `id` only picks the first tab (`#screen=<id>`).
 5. When the iframe is on another origin, the browser blocks access. A banner says so. The Page comment button still works. `review.json` cannot name another origin. Only a hand-written wrapper can.
-6. The proxy answers `/__review/session` for auto-login. The wrapper writes the values into its storage, then loads the iframe.
+6. The proxy answers `/__review/session` for auto-login. The wrapper writes the values into its storage, then loads the iframe. Without a `session` block, the proxy sets `"session": false` in `cmt-config`, and the wrapper never calls `/__review/session`.
 7. The wrapper area around a small viewport is not the app. It gets no outline and no comment.
+8. The proxy puts `startMode`, `session`, and the screens (with `prefill`) into `cmt-config`. The layer runs a screen's `prefill` inside the iframe, once each time the reviewer arrives at the screen.
 
 ## Proxy rules
 

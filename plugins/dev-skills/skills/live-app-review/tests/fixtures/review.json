@@ -4,6 +4,7 @@
   "reviewVersion": "v1",
   "reviewNote": "Sample data only. Do not enter real personal data.",
   "publicHost": "demo-node.tail0000.ts.net",
+  "startMode": "comment",
   "funnel": { "enabled": false, "port": 443 },
   "proxy": { "port": 18787, "idleTimeout": 30, "upstreamTimeoutSeconds": 60, "envFile": ".fixture.env" },
   "apps": [
@@ -59,7 +60,8 @@
   "reset": { "command": ["python3", "fixture_reset.py"], "cwd": ".", "timeoutSeconds": 20 },
   "frame": {
     "screens": [
-      { "id": "home", "title": "Home", "src": "/", "note": "Start here. Press C to comment." },
+      { "id": "home", "title": "Home", "src": "/", "note": "Start here. Press C to comment.",
+        "prefill": [{ "click": "#load-orders", "waitForSelector": "#orders-list li" }] },
       { "id": "orders", "title": "Orders", "src": "/orders", "highlight": "#order-1" },
       { "id": "settings", "title": "Settings", "src": "/settings", "note": "Saving is blocked in this review.", "highlight": "#save-settings" },
       { "id": "errors", "title": "Errors", "src": "/errors" }

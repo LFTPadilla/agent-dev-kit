@@ -8,18 +8,19 @@ Relative paths resolve against the review folder. A bad file exits with code 2. 
 | Key | Meaning |
 |---|---|
 | `project`, `title`, `reviewVersion`, `reviewNote` | Names that the wrapper shows. `reviewVersion` is the review round, not the app version |
+| `startMode` | `"comment"` (default) or `"browse"`. It sets the mode on the first visit of a reviewer. With `"browse"`, the one-time hint says: `Press C or click Comment to leave feedback.` A mode that the reviewer chose stays |
 | `publicHost` | Public host name. When `null` and Funnel is on, `review.py` reads it from `tailscale status --json` |
 | `funnel` | `enabled` and `port` (443, 8443, or 10000). `up --funnel` and `up --no-funnel` override `enabled`. The key `mode` was removed |
 | `proxy` | `port`, `idleTimeout`, `upstreamTimeoutSeconds`, `commentsFile`, `envFile`. The proxy binds `127.0.0.1` only |
 | `apps` | One item per app. An item without `command` is external. `review.py` does not start or stop it. The names `proxy`, `watchdog`, and `funnel` are reserved |
 | `routes` | Path prefix to an app name or to `http://127.0.0.1:<port>`. The key `/` is required |
-| `session` | Auto-login. Every login field is a `$VARIABLE` name |
+| `session` | Auto-login. Every login field is a `$VARIABLE` name. Without it, the wrapper never calls `/__review/session` |
 | `readOnly`, `allowWrite` | Write rules. See "Read-only" |
 | `mocks`, `mocksFile` | Answers that the proxy gives itself. See "Mocks" |
 | `expiresAt` or `ttl` | End of the review. Set one, not both |
 | `appVersion` | A string, or `{"command": [...]}` that prints the version. Shown on comments |
 | `reset` | Command that puts the demo data back. See "Reset" |
-| `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note` and `highlight` |
+| `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note`, `highlight`, and `prefill` |
 
 In an `argv` list and in an app `env` value, the text `{port}` becomes the app port. No command runs through a shell.
 
@@ -95,6 +96,29 @@ A browser gets the page "Review paused, try again later". Other clients get JSON
 
 1. `note` shows as plain text under the tab bar when that tab is active.
 2. `highlight` is a CSS selector. The layer outlines each match in the iframe. The Highlights button turns it on and off, and the layer remembers the choice.
+
+## Prefill: sample data for a screen that starts empty
+
+Some pages show data only after the reviewer types in a search box. Add `prefill` to that screen. The layer then does it for the reviewer.
+
+```json
+"prefill": [
+  { "selector": "input[placeholder*='Search by client']", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": "[role=tablist]" },
+  { "click": "[role=tab]:nth-of-type(2)" }
+]
+```
+
+1. `prefill` is a list of up to 10 steps. They run in order.
+2. A step with `selector` and `value` types the value. `submit` is `Enter` (default), `Tab`, or `none`. `delayMs` (0 to 10000, default 0) is the wait before the submit key. Set it above the debounce time of the app.
+3. A step with `click` clicks the first match. Use it for a tab or a button.
+4. `waitForSelector` (optional) makes the step wait, up to 15 s, for an element that proves that the data loaded.
+5. A step first waits up to 15 s for its `selector` or `click` element. The layer then focuses it.
+6. The layer types one character at a time. For each character it sends `keydown`, `keypress`, the native value setter, an `input` event, and `keyup`. React and Reflex accept this. It then sends `change`, waits `delayMs`, and sends the submit key.
+7. The prefill runs once each time the reviewer arrives at the screen: a new load in the iframe, a click on the tab, or a client-side move to its `src`. It never runs on a poll. A screen without `prefill` is never touched.
+8. While it runs, the note area shows `Loading sample data…` before the note. When an element never appears, it shows `Sample data did not load (<selector> not found). Reload this tab to try again.`
+9. A click step does not open a comment, also in Comment mode.
+10. Keep `value` free of real data. The wrapper sends the whole `prefill` to every reviewer.
+11. `startMode` and `prefill` take effect for a reviewer who has no saved choice. A reviewer who already opened the review keeps their mode.
 
 ## Reset
 

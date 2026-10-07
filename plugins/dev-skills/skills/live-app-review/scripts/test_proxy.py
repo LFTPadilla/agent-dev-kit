@@ -1070,7 +1070,8 @@ def main():
         assert r.status == 200 and r.headers["content-type"].startswith("text/html") and '<iframe id="cmt-frame"' in r.text
         assert r.text.count('id="cmt-config"') == 1
         assert config_block(r.text) == {"project": "fixture-review", "title": "Fixture shop review", "version": "v1", "reviewNote": fx["reviewNote"],
-                                         "apiBase": "/__review/api/comments", "frame": {"screens": fx["frame"]["screens"]}}
+                                         "apiBase": "/__review/api/comments", "startMode": "comment", "session": True,
+                                         "frame": {"screens": fx["frame"]["screens"]}}
         for path in ("/__review/index.html", "/__review/%2e/index.html", "/__review//index.html"):
             assert p.get(path).body == r.body, path
         assert p.req("HEAD", "/__review/").body == b"" and p.req("POST", "/__review/").status == 405
@@ -1107,6 +1108,18 @@ def main():
         s = cfg["frame"]["screens"][0]
         assert cfg["reviewNote"] == evil and s["note"] == evil and s["highlight"] == "a[href='</script>']" and cfg["version"] == "r2", cfg
         assert "\\u003c/script>" in html
+
+    @check("wrapper: startMode, prefill and the session flag reach cmt-config")
+    def _():
+        step = {"selector": "#q", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": "#loaded"}
+
+        def edit(c):
+            c["startMode"] = "browse"
+            c["frame"] = {"screens": [{"id": "a", "title": "A", "src": "/a", "prefill": [step]}, {"id": "b", "title": "B", "src": "/b"}]}
+        cfg = config_block(started(review(edit)).get("/__review/").text)
+        assert cfg["startMode"] == "browse" and cfg["session"] is True and cfg["frame"]["screens"][0]["prefill"] == [step] and "prefill" not in cfg["frame"]["screens"][1], cfg
+        cfg = config_block(started(review(lambda c: c.pop("session"))).get("/__review/").text)
+        assert cfg["startMode"] == "comment" and cfg["session"] is False, cfg
 
     @check("wrapper: static files stay served, but review.json, mocksFile, the comments file and dot paths are hidden, a stale index.html is ignored")
     def _():
@@ -1309,6 +1322,9 @@ def main():
     def setk(**kw):
         return lambda c: c.update(kw)
 
+    def pf(steps):
+        return lambda c: c["frame"]["screens"][0].update(prefill=steps)
+
     CASES = [
         ("project missing", pop("project"), "project", 2),
         ("project name invalid", setk(project="Bad Name"), "project", 2),
@@ -1349,6 +1365,23 @@ def main():
         ("screen src is a network path", setk(frame={"screens": [{"id": "a", "src": "//evil.example/"}]}), "single /", 2),
         ("screen note too long", setk(frame={"screens": [{"id": "a", "src": "/", "note": "n" * 301}]}), "note", 2),
         ("readOnly not a boolean", setk(readOnly="yes"), "readOnly", 2),
+        ("startMode not browse or comment", setk(startMode="view"), "startMode", 2),
+        ("prefill not a list", pf("x"), "prefill must be a list", 2),
+        ("prefill with 11 steps", pf([{"selector": "#a", "value": "v"}] * 11), "at most 10 steps", 2),
+        ("prefill step without a value", pf([{"selector": "#a"}]), "value is required", 2),
+        ("prefill step without a selector", pf([{"value": "v"}]), "selector is required", 2),
+        ("prefill value not a string", pf([{"selector": "#a", "value": 5}]), "value must be a string", 2),
+        ("prefill selector empty", pf([{"selector": "", "value": "v"}]), "selector must be a string", 2),
+        ("prefill delayMs too large", pf([{"selector": "#a", "value": "v", "delayMs": 10001}]), "delayMs must be an integer from 0 to 10000", 2),
+        ("prefill delayMs negative", pf([{"selector": "#a", "value": "v", "delayMs": -1}]), "delayMs", 2),
+        ("prefill delayMs not an integer", pf([{"selector": "#a", "value": "v", "delayMs": 1.5}]), "delayMs", 2),
+        ("prefill submit not allowed", pf([{"selector": "#a", "value": "v", "submit": "Space"}]), 'submit must be "Enter", "Tab" or "none"', 2),
+        ("prefill unknown key", pf([{"selector": "#a", "value": "v", "typo": 1}]), "unknown key typo", 2),
+        ("prefill click with a value", pf([{"click": "#a", "value": "v"}]), "unknown key value", 2),
+        ("prefill click not a string", pf([{"click": 5}]), "click must be a string", 2),
+        ("prefill waitForSelector not a string", pf([{"click": "#a", "waitForSelector": 5}]), "waitForSelector must be a string", 2),
+        ("prefill step is not an object", pf(["#a"]), "must be an object", 2),
+        ("prefill in the wrong place", lambda c: c.update(prefill=[]), "unknown key prefill", 2),
         ("session with a literal credential", lambda c: c["session"]["login"]["fields"].update(password=secret), "Literal values found for: password", 3),
         ("a secret-like key in an app env", lambda c: c["apps"][0]["env"].update(DB_PASSWORD="x"), "looks like a secret", 3),
     ]
@@ -1365,6 +1398,17 @@ def main():
                 assert needle in str(e) and e.code == code and secret not in str(e), (name, e.code, str(e))
             else:
                 raise AssertionError(name + ": the file was accepted")
+
+    @check("config: startMode and prefill are accepted, and the normalized copy keeps them")
+    def _():
+        cfg = json.loads((FIX / "review.json").read_text())
+        assert review_config.validate(cfg)["startMode"] == "comment"
+        cfg["startMode"] = "browse"
+        steps = [{"selector": "input[placeholder*='Search']", "value": "Quillfeather", "submit": "Enter", "delayMs": 2000, "waitForSelector": ".loaded"},
+                 {"selector": "#a", "value": "v", "submit": "Tab"}, {"selector": "#b", "value": "v", "submit": "none", "delayMs": 0}, {"click": "[role=tab]", "waitForSelector": "#x"}]
+        cfg["frame"]["screens"][1]["prefill"] = steps
+        out = review_config.validate(cfg)
+        assert out["startMode"] == "browse" and out["frame"]["screens"][1]["prefill"] == steps and "prefill" not in out["frame"]["screens"][2]
 
     def bad_cfg(name, edit, needle, files=None, env=None):   # what only the proxy can check: it builds the path patterns, the mock rules and the login
         @check(f"config error (proxy only): {name}")
