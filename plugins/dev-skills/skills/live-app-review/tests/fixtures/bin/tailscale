@@ -4,7 +4,8 @@
 Needs FAKE_TS_DIR (a writable folder). Every call is appended to $FAKE_TS_DIR/calls.log, one line of arguments.
 Env switches: FAKE_TS_BACKEND (default Running), FAKE_TS_NO_FUNNEL=1 (node has no funnel capability), FAKE_TS_PORTS (default 443,8443,10000),
 FAKE_TS_OPERATOR=<user> (operator is set), FAKE_TS_DENY_PREFS=1 (debug prefs says access denied),
-FAKE_TS_NEED_OPERATOR=1 (funnel fails with access denied unless FAKE_TS_OPERATOR is set), FAKE_TS_FAIL_OFF=1 (funnel off fails).
+FAKE_TS_NEED_OPERATOR=1 (funnel fails with access denied unless FAKE_TS_OPERATOR is set), FAKE_TS_FAIL_OFF=1 (funnel off fails),
+FAKE_TS_DENY_OFF=1 (funnel off fails with "Access denied", the permission case).
 """
 import json
 import os
@@ -39,6 +40,8 @@ elif args[:2] == ["debug", "prefs"]:
 elif args[:1] == ["funnel"] and "status" in args[1:]:
     print(f"https://{HOST} (Funnel on)\n|-- / proxy {json.loads(funnel_file.read_text())['target']}" if funnel_file.exists() else "No serve config")
 elif args[:1] == ["funnel"] and args[-1] == "off":
+    if os.environ.get("FAKE_TS_DENY_OFF") == "1":
+        sys.exit("Access denied: serve config denied\nUse 'sudo tailscale set --operator=$USER' to not require root.")
     if os.environ.get("FAKE_TS_FAIL_OFF") == "1":
         sys.exit("fake tailscale: funnel off failed")
     funnel_file.unlink(missing_ok=True)

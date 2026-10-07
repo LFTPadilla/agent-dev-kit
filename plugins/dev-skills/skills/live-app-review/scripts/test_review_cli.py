@@ -989,6 +989,166 @@ def _(e):
     assert val not in r.stdout + r.stderr
 
 
+
+# ---------------------------------------------------------------- token reuse and external Funnel
+def as_external(c):
+    no_ttl(c)
+    c["funnel"]["mode"] = "external"
+
+
+def external_funnel_on(e):
+    """Funnel is managed outside review.py: the fake tailscale already serves the proxy."""
+    (e.ts / "funnel.json").write_text(json.dumps({"port": 443, "target": f"http://127.0.0.1:{e.proxy}"}))
+
+
+def gate_status(port, token):
+    """HTTP status of the proxy for ?t=<token>, without following the redirect."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    try:
+        return urllib.request.build_opener(NoRedirect).open(f"http://127.0.0.1:{port}/__review/?t={token}", timeout=5).status
+    except urllib.error.HTTPError as x:
+        return x.code
+
+
+@named("R1 and R4: up uses REVIEW_TOKEN, prints that token, and writes it to no file", edit=no_ttl)
+def _(e):
+    tok = secrets.token_urlsafe(24)
+    r = e.run("up", env=dict(REVIEW_TOKEN=tok))
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert e.link(r) == f"http://127.0.0.1:{e.proxy}/__review/?t={tok}", e.link(r)
+    assert gate_status(e.proxy, tok) == 302 and gate_status(e.proxy, "x" * 32) == 403, "the proxy does not use the token from the environment"
+    assert e.run("link").stdout.strip() == e.link(r)  # read back from the proxy environment, not from REVIEW_TOKEN
+    for f in e.dir.rglob("*"):
+        if f.is_file() and f.name != "review.json":
+            assert tok.encode() not in f.read_bytes(), f
+    assert tok not in r.stderr
+    assert e.run("down").returncode == 0
+    again = e.run("up", env=dict(REVIEW_TOKEN=tok))  # a migration: the old link works again
+    assert again.returncode == 0 and e.link(again) == e.link(r), again.stderr
+    assert e.run("down").returncode == 0
+    first = e.run("up")  # no REVIEW_TOKEN: a new random token for each up
+    e.run("down")
+    second = e.run("up")
+    assert e.link(first) != e.link(second) and tok not in e.link(first) + e.link(second)
+
+
+@named("R1: a REVIEW_TOKEN with a bad format is refused (exit 2) before anything starts", edit=no_ttl)
+def _(e):
+    for bad in ("short", "has space in it 123456789", "x" * 201):
+        r = e.run("up", env=dict(REVIEW_TOKEN=bad))
+        assert r.returncode == 2 and "REVIEW_TOKEN must have" in r.stderr and bad not in r.stderr + r.stdout, (bad, r.returncode, r.stderr)
+        assert e.state() is None and not busy(e.api) and not busy(e.proxy)
+
+
+@named("R2: funnel.mode external. up runs no tailscale funnel command, link and status say external", funnel_port=10000, edit=as_external)
+def _(e):
+    external_funnel_on(e)
+    r = e.run("up")
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert not any("--bg" in x for x in e.calls()), e.calls()
+    assert e.link(r).startswith(f"https://{HOST}:10000/__review/?t="), e.link(r)
+    assert e.state()["funnel"] == {"on": False, "port": 10000, "mode": "external"}, e.state()["funnel"]
+    pid = [c for c in e.state()["components"] if c["name"] == "proxy"][0]["pid"]
+    assert f"--public-host\0{HOST}:10000\0".encode() in Path(f"/proc/{pid}/cmdline").read_bytes()
+    s = e.run("status")
+    assert s.returncode == 0 and re.search(r"funnel\s+funnel\s+-\s+10000\s+external\s", s.stdout), s.stdout
+    j = json.loads(e.run("status", "--json").stdout)["funnel"]
+    assert j["state"] == "external" and j["stillPublic"] is False, j
+    assert e.run("link").stdout.strip() == e.link(r)
+    p = json.loads(e.run("preflight", "--json").stdout)
+    assert p["ok"] and "tailscale:host" in {x["id"] for x in p["checks"]} and "tailscale:login" not in {x["id"] for x in p["checks"]}, p
+    for flag in ("--funnel", "--no-funnel"):
+        f = e.run("up", flag)
+        assert f.returncode == 2 and "funnel.mode is external" in f.stderr, (flag, f.stderr)
+
+
+@named("R2: verify runs the public checks for an external Funnel (DNS row runs, no Funnel-off refusal)", funnel_port=10000, edit=as_external)
+def _(e):
+    seen = {}
+
+    class Doh(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen["path"] = self.path
+            body = json.dumps({"Status": 0, "Answer": [{"name": HOST, "type": 1, "data": "127.0.0.1"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/dns-json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Doh)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        external_funnel_on(e)
+        assert e.run("up").returncode == 0
+        v = e.run("verify", "--json", env=dict(REVIEW_DOH_URL=f"http://127.0.0.1:{srv.server_port}/dns-query"), timeout=60)
+        rows = {x["id"]: x for x in json.loads(v.stdout)["checks"]}
+        assert rows["dns"]["status"] == "PASS" and f"name={HOST}" in seen["path"], rows["dns"]  # nothing speaks TLS here, so gate fails
+        assert "Funnel is off" not in v.stdout, v.stdout
+    finally:
+        srv.shutdown()
+
+
+@named("R3: external Funnel. down turns it off, a failed up does not", edit=as_external)
+def _(e):
+    external_funnel_on(e)
+    good = e.cfg()
+    bad = json.loads(json.dumps(good))
+    bad["apps"][1]["command"] = ["python3", "-c", "import time; time.sleep(60)"]
+    bad["apps"][1]["health"]["timeoutSeconds"] = 2
+    e.save(bad)
+    assert e.run("up").returncode == 4  # a failed up rolls back
+    assert not any(x.endswith("off") for x in e.calls()) and (e.ts / "funnel.json").exists(), e.calls()
+    e.save(good)
+    assert e.run("up").returncode == 0
+    d = e.run("down")
+    assert d.returncode == 0 and e.state() is None, d.stderr
+    assert "funnel --https=443 off" in e.calls() and not (e.ts / "funnel.json").exists(), e.calls()
+    assert not busy(e.proxy)
+
+
+@named("R3: external Funnel. A permission failure in down prints the sudo line, keeps a marker, and status warns", edit=as_external)
+def _(e):
+    external_funnel_on(e)
+    assert e.run("up").returncode == 0
+    d = e.run("down", env=dict(FAKE_TS_DENY_OFF="1"))
+    sudo = "sudo tailscale funnel --https=443 off"
+    assert d.returncode == 5 and f"Run: {sudo}" in d.stderr and "still public" in d.stderr, (d.returncode, d.stderr)
+    assert "Funnel is off" not in d.stdout + d.stderr and "turned off" not in d.stdout + d.stderr
+    assert not busy(e.proxy) and (e.ts / "funnel.json").exists()
+    st = e.state()
+    assert st and st["funnel"]["stillPublic"] is True and st["funnel"]["mode"] == "external" and st["components"] == [], st
+    s = e.run("status")
+    assert s.returncode == 1 and f"Funnel still public, run: {sudo}" in s.stderr and "external (still public)" in s.stdout, (s.returncode, s.stdout, s.stderr)
+    assert json.loads(e.run("status", "--json").stdout)["funnel"]["stillPublic"] is True
+    d = e.run("down")  # after the human ran the sudo line, or when the permission is back
+    assert d.returncode == 0 and e.state() is None and not (e.ts / "funnel.json").exists(), d.stderr
+
+
+@named("R3: external Funnel. The expiry watchdog turns it off", edit=lambda c: (as_external(c), c.__setitem__("ttl", "5s")))
+def _(e):
+    external_funnel_on(e)
+    assert e.run("up").returncode == 0
+    assert wait_for(lambda: e.state() is None, 25), "state.json is still there after expiry"
+    assert "funnel --https=443 off" in e.calls() and not (e.ts / "funnel.json").exists(), e.calls()
+    assert not busy(e.proxy)
+
+
+@named("R3: external Funnel. A permission failure at expiry logs the sudo line and keeps the marker", edit=lambda c: (as_external(c), c.__setitem__("ttl", "5s")))
+def _(e):
+    external_funnel_on(e)
+    assert e.run("up", env=dict(FAKE_TS_DENY_OFF="1")).returncode == 0
+    log = e.dir / ".review" / "watchdog.log"
+    assert wait_for(lambda: log.exists() and "Run: sudo tailscale funnel --https=443 off" in log.read_text(), 25), log.read_text() if log.exists() else "no log"
+    assert not busy(e.proxy)
+    st = e.state()
+    assert st and st["funnel"]["stillPublic"] is True and (e.ts / "funnel.json").exists(), st
+    assert e.run("down").returncode == 0 and e.state() is None  # the failure switch is off now
+
 failed = [(n, e) for n, e in results if e]
 print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
 shutil.rmtree(STUB_FILE.parent, ignore_errors=True)

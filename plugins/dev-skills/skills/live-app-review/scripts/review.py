@@ -15,6 +15,8 @@ Exit codes: 0 ok, 1 a check failed, 2 usage or invalid review.json, 3 security r
 4 an app or the proxy is not healthy, 5 a tailscale command failed, 6 nothing is running.
 Messages go to stderr. Tables, JSON and the share link go to stdout.
 Runtime files live in <DIR>/.review/. The review token is never written to a file. It lives in the proxy environment and in the link that `up` and `link` print.
+`up` uses REVIEW_TOKEN when it is set (16 to 200 characters from A-Z a-z 0-9 _ . ~ -). Otherwise it makes a new token.
+With "funnel": {"mode": "external"} in review.json, something else turns Funnel on. `down` and the expiry watchdog still try to turn it off.
 """
 import argparse
 import contextlib
@@ -45,6 +47,7 @@ SECRET_KEY = re.compile(r"pass|secret|token|key|credential|auth", re.I)
 SUDO_CASE = re.compile(r"access denied|permission denied|operator", re.I)
 SUDO_LINES = "Run once: sudo tailscale set --operator=$USER\nThen run: review.py up"
 FUNNEL_PORTS = (443, 8443, 10000)
+TOKEN_RX = re.compile(r"[A-Za-z0-9_.~-]{16,200}")  # the same rule as review-proxy.py
 RESERVED = ("proxy", "watchdog", "funnel")  # component names that review.py uses itself
 WATCHDOG_RETRIES, WATCHDOG_RETRY_SECONDS = 6, 5
 HAS_PROC = Path("/proc/self/stat").exists()
@@ -136,8 +139,10 @@ def validate(raw):
         ph = _str(raw, "publicHost", "", rx=r"[A-Za-z0-9.-]+")
     c["publicHost"] = ph
     f = raw.get("funnel", {})
-    _keys(f, ["enabled", "port"], "funnel")
-    c["funnel"] = {"enabled": _bool(f, "enabled", "funnel.", False), "port": f.get("port", 443)}
+    _keys(f, ["enabled", "port", "mode"], "funnel")
+    c["funnel"] = {"enabled": _bool(f, "enabled", "funnel.", False), "port": f.get("port", 443), "mode": f.get("mode", "managed")}
+    if c["funnel"]["mode"] not in ("managed", "external"):
+        die(2, "funnel.mode must be managed or external")
     if c["funnel"]["port"] not in FUNNEL_PORTS or type(c["funnel"]["port"]) is not int:
         die(2, "funnel.port must be 443, 8443 or 10000")
     p = raw.get("proxy", {})
@@ -403,7 +408,7 @@ def read_token(rd):
 
 def share_link(st, token):
     f = st.get("funnel") or {}
-    if f.get("on") and st.get("publicHost"):
+    if (f.get("on") or f.get("mode") == "external") and st.get("publicHost"):
         port = "" if f.get("port") == 443 else f":{f['port']}"
         return f"https://{st['publicHost']}{port}/__review/?t={token}"
     return f"http://127.0.0.1:{st['proxyPort']}/__review/?t={token}"
@@ -617,6 +622,10 @@ def preflight(rd, cfg, funnel_on, state=None):
 
 
 def funnel_checks(cfg, add):
+    if cfg["funnel"]["mode"] == "external":  # something else runs Funnel, so only the public host matters
+        host = cfg["publicHost"] or ((((tailscale_status() or {}).get("Self") or {}).get("DNSName") or "").rstrip(".") or None)
+        add("tailscale:host", "PASS" if host else "FAIL", host or "no public host", "" if host else "Set publicHost in review.json")
+        return
     if not shutil.which("tailscale"):
         add("tailscale:installed", "FAIL", "tailscale is not installed", "Install Tailscale: https://tailscale.com/download")
         add("tailscale:host", "PASS" if cfg["publicHost"] else "FAIL", cfg["publicHost"] or "no public host", "" if cfg["publicHost"] else "Set publicHost in review.json")
@@ -700,6 +709,12 @@ def die_on_signal(signum, _frame):  # SIGTERM and SIGHUP run the same rollback a
 
 def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
     expiry_for(cfg)  # an expiresAt in the past is an error before anything starts
+    ext = cfg["funnel"]["mode"] == "external"
+    if ext and explicit is not None:
+        die(2, "funnel.mode is external: Funnel is not managed by review.py, so --funnel and --no-funnel do not apply")
+    token = os.environ.get("REVIEW_TOKEN") or secrets.token_urlsafe(24)  # REVIEW_TOKEN keeps links that were already sent
+    if not TOKEN_RX.fullmatch(token):
+        die(2, "REVIEW_TOKEN must have 16 to 200 characters from A-Z a-z 0-9 _ . ~ -")
     envs = {}
     for f in env_files(cfg, rd):
         envs[f] = parse_env_file(f)
@@ -713,7 +728,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                 print_status(rd, st)
                 return 0
             eprint("Found a stale state. Stopping what is left.")
-            if do_down(rd, st) == 5:
+            if do_down(rd, st, keep_external=True) == 5:
                 die(5, "Funnel is still on from the earlier run. Fix tailscale, then run: review.py down")
         if not skip_pre:
             rows = preflight(rd, cfg, funnel)
@@ -729,11 +744,10 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                 die(2, "Set publicHost in review.json")
         fport, pport = cfg["funnel"]["port"], cfg["proxy"]["port"]
         run = ensure_run(rd)
-        token = secrets.token_urlsafe(24)
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, die_on_signal)
         st = {"version": 1, "startedAt": iso(now_utc()), "expiresAt": iso(expiry) if expiry else None, "publicHost": host,
-              "proxyPort": pport, "funnel": {"on": False, "port": fport}, "components": []}
+              "proxyPort": pport, "funnel": {"on": False, "port": fport, **({"mode": "external"} if ext else {})}, "components": []}
         save_state(rd, st)
         try:
             for a in cfg["apps"]:
@@ -787,7 +801,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                 if time.time() > end:
                     fail_start(rd, st, "proxy", "proxy.log", "proxy was not ready after 15 s")
                 time.sleep(0.2)
-            if funnel:
+            if funnel and not ext:
                 st["funnel"]["on"] = True  # set before the call: a timeout may leave Funnel half on, and down must turn it off
                 save_state(rd, st)
                 r = ts(["funnel", "--bg", f"--https={fport}", f"http://127.0.0.1:{pport}"], 60)
@@ -815,12 +829,15 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
     return 0
 
 
-def do_down(rd, st, skip=None):
-    """Stop everything that state.json lists. The caller holds the lock. Return the exit code."""
-    funnel_failed = False
+def do_down(rd, st, skip=None, keep_external=False):
+    """Stop everything that state.json lists. The caller holds the lock. Return the exit code.
+    An external Funnel is turned off only for a finished run or a marker (not for a failed start, and not when keep_external is set)."""
+    funnel_failed, out = False, ""
     f = st.get("funnel") or {}
-    if f.get("on"):
+    ext = f.get("mode") == "external"
+    if f.get("on") or (ext and not keep_external and (st.get("complete") or f.get("stillPublic"))):
         r = ts(["funnel", f"--https={f['port']}", "off"], 60)
+        out = "" if r is None else r.stdout + r.stderr
         funnel_failed = (r is None or r.returncode != 0) and funnel_state(st) != "off"  # off may fail only because nothing was served
     comps = st.get("components", [])
     order = [c for c in comps if c["kind"] == "watchdog"] + [c for c in comps if c["kind"] == "proxy"] + [c for c in comps if c["kind"] == "app"][::-1]
@@ -831,11 +848,21 @@ def do_down(rd, st, skip=None):
     for c in comps:
         (run / (f"app-{c['name']}.pid" if c["kind"] == "app" else f"{c['name']}.pid")).unlink(missing_ok=True)
     if funnel_failed:  # keep a state with the funnel flag, so that the next down, up or watchdog tries again
-        save_state(rd, dict(st, components=[], complete=False))
-        eprint("Funnel may still be on. Run: review.py down to try again, or: tailscale funnel status")
+        if ext:
+            save_state(rd, dict(st, components=[], complete=False, funnel=dict(f, stillPublic=True)))
+            if SUDO_CASE.search(out):
+                eprint(f"Funnel is still public. Run: {sudo_off(f)}")
+            eprint("Funnel is still public. Run: review.py down to try again, or: tailscale funnel status")
+        else:
+            save_state(rd, dict(st, components=[], complete=False))
+            eprint("Funnel may still be on. Run: review.py down to try again, or: tailscale funnel status")
         return 5
     (run / "state.json").unlink(missing_ok=True)
     return 0
+
+
+def sudo_off(f):
+    return f"sudo tailscale funnel --https={f['port']} off"
 
 
 def cmd_down(rd):
@@ -917,11 +944,14 @@ def collect(st):
     fs = funnel_state(st)
     if f.get("on") and fs == "off":
         ok = False
+    still = bool(f.get("stillPublic")) and fs != "off"  # a marker from a failed off. It clears when tailscale no longer serves the proxy
+    if still:
+        ok = False
     exp = parse_time(st["expiresAt"]) if st.get("expiresAt") else None
     left = int((exp - datetime.now(timezone.utc)).total_seconds()) if exp else None
     if left is not None and left <= 0:
         ok = False
-    return rows, {"on": bool(f.get("on")), "port": f.get("port"), "state": fs}, left, ok
+    return rows, {"on": bool(f.get("on")), "port": f.get("port"), "state": "external" if f.get("mode") == "external" else fs, "stillPublic": still}, left, ok
 
 
 def print_status(rd, st, as_json=False):
@@ -933,7 +963,7 @@ def print_status(rd, st, as_json=False):
         line = lambda r: [r["name"], r["kind"], str(r["pid"] or "-"), str(r["port"] or "-"), r["state"], r["health"]]
         table = [["COMPONENT", "KIND", "PID", "PORT", "STATE", "HEALTH"]]
         table += [line(r) for r in rows if r["kind"] != "watchdog"]
-        table.append(["funnel", "funnel", "-", str(fun["port"] or "-"), fun["state"], "-"])
+        table.append(["funnel", "funnel", "-", str(fun["port"] or "-"), fun["state"] + (" (still public)" if fun["stillPublic"] else ""), "-"])
         table += [line(r) for r in rows if r["kind"] == "watchdog"]
         w = [max(len(x[i]) for x in table) for i in range(6)]
         for x in table:
@@ -941,6 +971,8 @@ def print_status(rd, st, as_json=False):
         print("Expires: never" if left is None else f"Expires: {st['expiresAt']} ({'Expired' if left <= 0 else 'in ' + fmt_left(left)})")
     if stale:
         eprint("stale: run review.py down")
+    if fun["stillPublic"]:
+        eprint(f"Funnel still public, run: {sudo_off(st['funnel'])}")
     return 0 if ok else 1
 
 
@@ -1047,12 +1079,12 @@ def main(argv=None):
                 rows = [{"id": "config", "status": "FAIL", "message": str(e), "fix": "Fix review.json"}]
                 print_preflight(rows, a.json)
                 return 1
-            rows = preflight(rd, cfg, cfg["funnel"]["enabled"] if a.funnel is None else a.funnel, read_state(rd))
+            rows = preflight(rd, cfg, cfg["funnel"]["mode"] == "external" or (cfg["funnel"]["enabled"] if a.funnel is None else a.funnel), read_state(rd))
             print_preflight(rows, a.json)
             return 1 if any(r["status"] == "FAIL" for r in rows) else 0
         cfg = load_config(rd)
         if a.cmd == "up":
-            return cmd_up(rd, cfg, cfg["funnel"]["enabled"] if a.funnel is None else a.funnel, a.skip_preflight, a.funnel)
+            return cmd_up(rd, cfg, cfg["funnel"]["mode"] == "external" or (cfg["funnel"]["enabled"] if a.funnel is None else a.funnel), a.skip_preflight, a.funnel)
         if a.cmd == "verify":
             st = need_state(rd)
             tok = read_token(rd)

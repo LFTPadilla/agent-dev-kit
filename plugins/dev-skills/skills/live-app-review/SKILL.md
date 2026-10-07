@@ -106,7 +106,7 @@ The file `tests/fixtures/review.json` is the full reference. It uses every key e
 |---|---|
 | `project`, `title`, `reviewVersion`, `reviewNote` | Names that the wrapper shows. `reviewVersion` is the review round, not the app version |
 | `publicHost` | Public host name. When `null` and Funnel is on, `review.py` reads it from `tailscale status --json` |
-| `funnel` | `enabled` and `port` (443, 8443, or 10000). `up --funnel` and `up --no-funnel` override `enabled` |
+| `funnel` | `enabled`, `port` (443, 8443, or 10000), and `mode`. `up --funnel` and `up --no-funnel` override `enabled`. `mode` is `managed` (default) or `external`. See "External Funnel" |
 | `proxy` | `port`, `idleTimeout`, `upstreamTimeoutSeconds`, `commentsFile`, `envFile`. The proxy binds `127.0.0.1` only |
 | `apps` | One item per app. An item without `command` is external. `review.py` does not start or stop it. The names `proxy`, `watchdog`, and `funnel` are reserved |
 | `routes` | Path prefix to an app name or to `http://127.0.0.1:<port>`. The key `/` is required |
@@ -167,14 +167,29 @@ Runtime files live in `<review>/.review/`. The folder has mode 0700 and a `.giti
 2. `up` marks the state complete only when every component runs. A state without that mark is stale (an `up` that was killed). The next `up` stops what is left and starts again. SIGTERM and SIGHUP roll back like Ctrl-C.
 3. `up --funnel` or `up --no-funnel` on a review that runs with the other Funnel setting exits 1. Run `down` first.
 4. When `tailscale funnel off` fails, `down` exits 5 and keeps `state.json` with the Funnel flag and no components. Fix Tailscale and run `down` again. A new `up` refuses to start until Funnel is off.
-5. `down` also stops the children of an app whose leader process died first.
+5. `up` checks `REVIEW_TOKEN` before it starts anything. A bad value exits 2.
+6. `down` also stops the children of an app whose leader process died first.
 
 ### 5. The share link and the token
 
-1. `review.py up` prints the share link once. No file holds the token. The proxy keeps it in its environment. On Linux, `link` and `verify` read it from there. On other systems set `REVIEW_TOKEN`. `REVIEW_TOKEN` wins when it is set.
+1. `review.py up` prints the share link once. The link holds the token that the proxy really uses. No file holds the token. The proxy keeps it in its environment. On Linux, `link` and `verify` read it from there. On other systems set `REVIEW_TOKEN`. `REVIEW_TOKEN` wins when it is set.
 2. No log, `state.json`, or message holds the token.
 3. Treat the link as a password. Whoever holds it gets the rights of the auto-login account.
-4. Every `up` makes a new token. A new token makes every old link and cookie invalid.
+4. When `REVIEW_TOKEN` is set, `up` uses it. The token must have 16 to 200 characters from `A-Z a-z 0-9 _ . ~ -`. A bad value exits 2 before anything starts. Use this to move a review and keep the links that you already sent. The cookie is an HMAC of the token, so the same token also keeps old cookies valid.
+5. When `REVIEW_TOKEN` is not set, every `up` makes a new token. A new token makes every old link and cookie invalid.
+6. Pass `REVIEW_TOKEN` in the environment of the command only. Do not write it into a file, the repo, or `review.json`.
+
+### External Funnel
+
+Use this when something else runs Funnel for you, for example a Funnel that was set up before you used `review.py`.
+
+1. Set `"funnel": { "mode": "external", "port": 443 }` and `publicHost` in `review.json`. `port` is the port that Funnel serves. `enabled` has no effect.
+2. `up` never runs `tailscale funnel --bg`. It starts the proxy with the public host and prints the public link. `--funnel` and `--no-funnel` exit 2.
+3. `preflight` checks only the public host. It does not check the Tailscale login, operator, or node rights.
+4. `verify` runs the public checks. `status` shows `external` in the funnel row.
+5. At the expiry time and on `down`, `review.py` runs `tailscale funnel --https=<port> off`. A failed `up` does not run it.
+6. When that command fails, `review.py` never says that Funnel is off. For a permission failure (for example `Access denied`), it prints and logs `Run: sudo tailscale funnel --https=443 off`. It exits 5 and keeps a marker in `state.json`. `status` then shows `external (still public)`, prints `Funnel still public, run: sudo tailscale funnel --https=443 off`, and exits 1.
+7. Run the `sudo` line yourself. Then run `review.py down`. `review.py` never runs `sudo`.
 
 ## Features
 
@@ -203,7 +218,7 @@ A mock is an answer that the proxy gives itself. The app is not called. A mock b
 
 1. Set `ttl` (for example `7d` or `36h`) or `expiresAt` (ISO 8601). `ttl` counts from the moment of `review.py up`.
 2. After that time, the proxy answers every request with 410 and the page "This review has ended".
-3. A watchdog runs the `down` logic at the expiry time. It stops the proxy and turns Funnel off. A reviewer then sees a connection error, not the 410 page. The 410 page shows only when the watchdog is late or has failed. This is by design: the review must end at the expiry time.
+3. A watchdog runs the `down` logic at the expiry time. It stops the proxy and turns Funnel off. With an external Funnel it tries to turn it off too (see "External Funnel"). A reviewer then sees a connection error, not the 410 page. The 410 page shows only when the watchdog is late or has failed. This is by design: the review must end at the expiry time.
 4. When `tailscale funnel off` fails, the watchdog tries again 6 times, 5 seconds apart. It keeps `state.json` with the Funnel flag. Run `review.py down` to finish the job.
 5. `status` shows the time left.
 
@@ -304,6 +319,8 @@ Pin numbers are stable. The proxy sets the number when it stores a comment. A nu
 | Reviewer sees "This review has ended" | The expiry time passed and the proxy still runs (the watchdog is late or failed). Run `down`, set a new `ttl`, and run `up` again for a new link |
 | Reviewer sees a connection error after the expiry time | The watchdog stopped the proxy and turned Funnel off. This is expected. Set a new `ttl` and run `up` again for a new link |
 | `down` exits 5 and says `Funnel may still be on` | `tailscale funnel off` failed. Run `tailscale funnel status`, fix the cause, and run `review.py down` again |
+| `down` exits 5 and says `Funnel is still public. Run: sudo tailscale funnel --https=443 off` | The review uses an external Funnel and you have no permission to turn it off. Run the `sudo` line, then run `review.py down` |
+| `up` exits 2 and says `REVIEW_TOKEN must have 16 to 200 characters` | The token format is wrong. Use a token from `python3 -c "import secrets; print(secrets.token_urlsafe(24))"`, or unset `REVIEW_TOKEN` |
 | Reviewer sees "Review paused" | An app is down. Run `review.py status` and `review.py logs <name>` |
 | No read-only toast, but the write fails | The app saved `window.fetch` before the layer wrapped it. The 403 still reaches the app. Check the app's error message |
 | Banner "This app runs on another origin" | The iframe `src` is on another host. Use paths in `frame.screens` |
