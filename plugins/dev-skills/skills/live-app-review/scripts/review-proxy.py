@@ -1556,13 +1556,14 @@ def ask_env():
 def ask_child(cfg, agent_bin, prompt, chat, chat_dir=None):
     """argv and env for one run. A custom command is the test double and skips the jail. cursor-agent always runs in bwrap."""
     model = cfg["model"]
+
+    def agent_args(workspace):  # one option list for the real agent and the test double
+        opts = ["-p", "--mode", "ask", "--trust", "--sandbox", "enabled", "--output-format", "stream-json",
+                "--stream-partial-output", "--model", model, "--workspace", workspace]
+        return opts + (["--resume", chat] if chat else []) + [prompt]
+
     if cfg["command"] != "cursor-agent":
-        argv = [cfg["command"], "-p", "--mode", "ask", "--trust", "--output-format", "stream-json", "--stream-partial-output",
-                "--model", model, "--workspace", cfg["workspace"]]
-        if chat:
-            argv.extend(["--resume", chat])
-        argv.append(prompt)
-        return argv, ask_env()
+        return [cfg["command"], *agent_args(cfg["workspace"])], ask_env()
     home = Path.home()
     agent = Path(agent_bin)
     args = ["bwrap", "--die-with-parent", "--unshare-pid", "--share-net", "--proc", "/proc", "--dev", "/dev",
@@ -1585,15 +1586,12 @@ def ask_child(cfg, agent_bin, prompt, chat, chat_dir=None):
     if chat_dir:
         # The home is a new tmpfs on each run. Chats live in the review runtime folder, so --resume finds them.
         args.extend(["--bind", str(chat_dir), str(cursor / "chats")])
-    for name in ("auth.json", "cli-config.json"):
+    # cli-config.json holds the account email and team ids, and the agent could read it. Only the keyring pointer goes in.
+    for name in ("auth.json",):
         src = conf / name
         if src.is_file():
             args.extend(["--ro-bind", str(src), str(src)])
-    args.extend(["--ro-bind", cfg["workspace"], "/kb", "--", str(agent), "-p", "--mode", "ask", "--trust", "--sandbox", "enabled",
-                 "--output-format", "stream-json", "--stream-partial-output", "--model", model, "--workspace", "/kb"])
-    if chat:
-        args.extend(["--resume", chat])
-    args.append(prompt)
+    args.extend(["--ro-bind", cfg["workspace"], "/kb", "--", str(agent), *agent_args("/kb")])
     return args, ask_env()
 
 

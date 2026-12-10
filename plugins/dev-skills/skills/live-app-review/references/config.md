@@ -172,15 +172,13 @@ Add `ask` only when a reviewer may ask questions about a knowledge folder.
 Without `ask`, the panel and `POST /__review/ask` do not exist.
 
 | Key | Meaning |
-| `workspace` | Required. An absolute path of an existing folder. The agent can read only this folder |
+| --- | --- |
+| `workspace` | Required. An absolute path of an existing folder. The agent sees it read-only at `/kb` |
 | `model` | Required. The model name, for example `grok-4.7-high` |
 | `timeoutSeconds` | Optional. An integer from 10 to 600. The default is 180 |
-| `command` | Optional. The default is `cursor-agent`. A test can name another program |
+| `command` | Optional. The default is `cursor-agent`. Only tests name another program. That program runs without the jail |
 | `links` | Optional. At most 10 items. Each item has `match` and `url`. See below |
 
-`links` is optional.
-It holds at most 10 items.
-Each item has `match` and `url`.
 `match` is a regular expression of at most 200 characters with one capture group.
 Use no named group and no inline flag.
 JavaScript must read the pattern the same way.
@@ -209,6 +207,9 @@ The wrapper shows an Ask button. The reviewer types a question and reads a strea
 A follow-up uses the same chat. New chat starts again.
 The proxy runs one question at a time. A second question gets HTTP 429.
 The agent runs in ask mode, inside a bubblewrap jail, with this folder mounted read-only at `/kb`.
+The jail also shows the system folders, the cursor-agent install, the keyring pointer `auth.json`, and the chats of this review. A reviewer can ask the agent to read them.
+The jail does not mount `cli-config.json`, because it holds the account email and team ids.
+Ask mode has no shell tool.
 
 The panel has a button labeled "Select element".
 The reviewer picks one element in the app.

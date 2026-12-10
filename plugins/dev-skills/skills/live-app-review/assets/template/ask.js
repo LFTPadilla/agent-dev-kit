@@ -1,5 +1,5 @@
 /* Ask panel. The proxy serves this file only when review.json has an ask block.
-   Model text is untrusted. This file never assigns it to innerHTML.
+   Model text is untrusted. md() escapes it before it adds tags. linkify() parses only that escaped HTML.
    deep-chat renders the answer. remarkable.html stays off. */
 (function () {
   var cfg = {};
@@ -265,6 +265,12 @@
   close.addEventListener('click', function () { setOpen(false); });
 
   function showChip(ctx) {
+    ctx.screen = currentScreen();
+    // The proxy rejects an element over 2000 JSON characters. The long text fields get shorter first.
+    while (JSON.stringify(ctx).length > 1900 && (ctx.nearby || ctx.text)) {
+      if (ctx.nearby) ctx.nearby = ctx.nearby.slice(0, Math.floor(ctx.nearby.length / 2));
+      else ctx.text = ctx.text.slice(0, Math.floor(ctx.text.length / 2));
+    }
     picked = ctx;
     chipText.textContent = ctx.tag + ' "' + ctx.name + '"';
     chip.hidden = false;

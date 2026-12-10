@@ -179,24 +179,10 @@
     return '';
   }
 
-  function screenOf() {
-    var frame = frameEl();
-    try {
-      var loc = frame && frame.contentWindow && frame.contentWindow.location;
-      if (loc && loc.protocol !== 'about:') {
-        var path = loc.pathname + (/^#\//.test(loc.hash) ? loc.hash : '');
-        return ('path:' + path).slice(0, 300);
-      }
-    } catch (e) { /* the iframe is not readable yet */ }
-    var hash = /[#&]screen=([^&]+)/.exec(location.hash || '');
-    if (hash) return decodeURIComponent(hash[1]).slice(0, 300);
-    return 'main';
-  }
-
   function contextOf(el) {
     var name = accName(el);
     return {
-      screen: screenOf(),
+      screen: '',  // ask.js sets the screen
       selector: selectorOf(el),
       tag: el.tagName.toLowerCase(),
       role: roleOf(el),
