@@ -94,10 +94,18 @@ skills:
     path: "plugins/dev-skills/skills/knip"
     scope: "quality"
     requires: [npx, knip]
+  live-app-review:
+    path: "plugins/dev-skills/skills/live-app-review"
+    scope: "visualization"
+    requires: [python3, uv, playwright (tests only), tailscale (review.py runs funnel after human approval)]
   live-qa:
     path: "plugins/dev-skills/skills/live-qa"
     scope: "quality"
     requires: [playwright]
+  mockup-review:
+    path: "plugins/dev-skills/skills/mockup-review"
+    scope: "visualization"
+    requires: [node, python3, uv, playwright (tests only), Cloudflare account (deploy only)]
   multi-harness:
     path: "overnight-task-kit/skills/multi-harness"
     scope: "cross-harness"
