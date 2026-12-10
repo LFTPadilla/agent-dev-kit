@@ -1584,6 +1584,19 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         "name": "Go", "text": "Go now", "nearby": "Case row",
     }
 
+    @check("ask: the jail does not mount cli-config.json, and the test double gets the same agent options")
+    def _():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("review_proxy_under_test", PROXY)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        cfg = {"command": "cursor-agent", "model": "m", "workspace": "/srv/kb"}
+        jail, _env = mod.ask_child(cfg, "/opt/agent/cursor-agent", "Q", None)
+        assert not any("cli-config.json" in a for a in jail), "the jail mounts cli-config.json, which holds the account email"
+        double, _env = mod.ask_child(dict(cfg, command="fake-agent"), None, "Q", None)
+        tail = jail[jail.index("/opt/agent/cursor-agent") + 1:]
+        assert tail == ["/kb" if a == "/srv/kb" else a for a in double[1:]], (tail, double)
+
     @check("ask: a valid element reaches the prompt as text before the question")
     def _():
         pxy = started(review(with_ask(echo)))
