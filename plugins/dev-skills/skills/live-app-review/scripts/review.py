@@ -9,13 +9,14 @@ Python 3.9+, standard library only.
     logs       [NAME] [-n LINES] [-f]
     preflight  [--funnel | --no-funnel] [--json]
     verify     [--local] [--json] [--screenshots-dir DIR]
-    link
+    link       prints the link, then sends one GET to it. Exit 1 when the proxy refuses the token (403)
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or invalid review.json, 3 security refusal,
 4 an app or the proxy is not healthy, 5 a tailscale command failed, 6 nothing is running.
 Messages go to stderr. Tables, JSON and the share link go to stdout.
-Runtime files live in <DIR>/.review/. The review token is never written to a file. It lives in the proxy environment and in the link that `up` and `link` print.
-`up` uses REVIEW_TOKEN when it is set (16 to 200 characters from A-Z a-z 0-9 _ . ~ -). Otherwise it makes a new token.
+Runtime files live in <DIR>/.review/. The review token is never written to a file in the review folder. It lives in the proxy environment and in the link that `up` and `link` print.
+Token order in `up`: REVIEW_TOKEN (16 to 200 characters from A-Z a-z 0-9 _ . ~ -), then the file that tokenFile in review.json names, then a new token.
+tokenFile must be outside the review folder. When the file does not exist, `up` writes the token that it uses there, with mode 0600.
 review.py turns Funnel on and off itself. That needs the Tailscale operator: run "sudo tailscale set --operator=$USER" once.
 """
 import argparse
@@ -91,18 +92,18 @@ def load_config(rd):
 
 
 # ---------------------------------------------------------------- env files
-def env_problem(path):
-    """Return (exit code, message) when an env file must be refused, else None."""
+def env_problem(path, what="env file"):
+    """Return (exit code, message) when a secret file (an env file or the tokenFile) must be refused, else None."""
     try:
         st = os.stat(path)
     except OSError as e:
-        return 2, f"cannot read env file {path}: {e.strerror}"
+        return 2, f"cannot read {what} {path}: {e.strerror}"
     if not stat.S_ISREG(st.st_mode):
-        return 3, f"env file {path} is not a regular file"
+        return 3, f"{what} {path} is not a regular file"
     if st.st_uid != os.getuid():
-        return 3, f"env file {path} is not owned by the current user"
+        return 3, f"{what} {path} is not owned by the current user"
     if st.st_mode & 0o077:
-        return 3, f"env file {path} is readable by other users. Run: chmod 600 {path}"
+        return 3, f"{what} {path} is readable by other users. Run: chmod 600 {path}"
     return None
 
 
@@ -183,19 +184,77 @@ def save_state(rd, st):
     write_private(rd / RUN / "state.json", json.dumps(st, indent=1) + "\n")
 
 
+def token_file(rd, cfg):
+    """The tokenFile path of review.json, or None. It must be outside the review folder: no file in the review folder holds the token."""
+    if not cfg.get("tokenFile"):
+        return None
+    f = rel(rd, os.path.expanduser(cfg["tokenFile"])).resolve()
+    if f == rd.resolve() or rd.resolve() in f.parents:
+        die(3, f"tokenFile {f} is inside the review folder. Put it outside, for example in ~/.config")
+    return f
+
+
+def read_token_file(f):
+    """The token in tokenFile, or None when the file does not exist. Like an env file, the file must be 0600 and yours. No message holds the token."""
+    if not os.path.lexists(f):
+        return None
+    p = env_problem(f, "tokenFile")
+    if p:
+        die(*p)
+    try:
+        tok = f.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        die(2, f"cannot read tokenFile {f} as UTF-8 text")
+    if not TOKEN_RX.fullmatch(tok):
+        die(2, f"tokenFile {f} must hold one token of 16 to 200 characters from A-Z a-z 0-9 _ . ~ -")
+    return tok
+
+
+def write_token_file(f, tok):
+    """Create tokenFile with mode 0600. O_EXCL: never overwrite a file or follow a link that appeared after the check."""
+    try:
+        f.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as e:
+        die(2, f"cannot create tokenFile {f}: {e.strerror}")
+    with os.fdopen(fd, "w", encoding="utf-8") as h:
+        h.write(tok + "\n")
+    eprint(f"Wrote the review token to {f} (mode 0600). The next up uses it again.")
+
+
 def read_token(rd):
-    """The token is never stored in a file. REVIEW_TOKEN wins when it is set. Else read it from the environment of the running proxy (Linux)."""
+    """REVIEW_TOKEN wins when it is set. Else read the token from the environment of the running proxy (Linux). Else read tokenFile."""
     if os.environ.get("REVIEW_TOKEN"):
         return os.environ["REVIEW_TOKEN"]
     for c in (read_state(rd) or {}).get("components", []):
         if c.get("kind") == "proxy" and is_ours(c):
             try:
                 for item in Path(f"/proc/{c['pid']}/environ").read_bytes().split(b"\0"):
-                    if item.startswith(b"REVIEW_TOKEN="):
-                        return item[len(b"REVIEW_TOKEN="):].decode() or None
+                    if item.startswith(b"REVIEW_TOKEN=") and len(item) > len(b"REVIEW_TOKEN="):
+                        return item[len(b"REVIEW_TOKEN="):].decode()
             except OSError:
                 pass
-    return None
+    tf = token_file(rd, load_config(rd))
+    return read_token_file(tf) if tf else None
+
+
+def link_check(url, timeout=10):
+    """One GET to the share link. No redirect is followed. Return (stderr line, exit code). The line never holds the URL, because the URL holds the token."""
+    u = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+    c = conn(u.hostname, u.port, timeout=timeout)
+    try:
+        c.request("GET", f"{u.path}?{u.query}")
+        s = c.getresponse().status
+    except (OSError, http.client.HTTPException) as e:  # ssl errors and timeouts are OSError
+        return f"link check: unreachable ({type(e).__name__})", 0
+    finally:
+        c.close()
+    if s in (200, 302):
+        return f"link check: {s} ok", 0
+    if s == 403:
+        return "link check: 403 FAIL (token not accepted)", 1
+    return f"link check: {s} FAIL (unexpected status)", 1
 
 
 def share_link(st, token):
@@ -288,11 +347,38 @@ def stop(c):
             time.sleep(0.1)
 
 
-def spawn(rd, argv, cwd, env, logname, devnull_out=False):
+_scope_ok = None  # the result of the systemd-run check, cached once per process
+
+def scope_ok():
+    global _scope_ok
+    if _scope_ok is None:
+        try:
+            _scope_ok = bool(shutil.which("systemd-run")) and subprocess.run(
+                ["systemd-run", "--user", "--scope", "--quiet", "--collect", "true"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            _scope_ok = False
+    return _scope_ok
+
+def scoped(argv, project, logname, cwd=".", path=None):
+    """argv with a systemd-run --user --scope prefix when systemd is present, else argv.
+    A cgroup cleanup (for example when an agent ends) then does not stop the child.
+    systemd-run execs the command in its own process, so the PID that spawn records is the PID of the app.
+    A command that cannot be found keeps the plain argv, so Popen raises OSError and up says "could not start"."""
+    exe = argv[0]
+    found = os.access(Path(cwd, exe), os.X_OK) if "/" in exe else bool(shutil.which(exe, path=path))
+    if not found or not scope_ok():
+        return argv
+    unit = re.sub(r"[^A-Za-z0-9:_.-]", "-", f"lar-{project}-{Path(logname).stem}-{int(time.time())}")
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--"] + list(argv)
+
+def spawn(rd, argv, cwd, env, logname, devnull_out=False, project="review"):
     log = os.open(rd / RUN / logname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    argv = scoped(argv, project, logname, cwd, env.get("PATH"))
     try:
         out = subprocess.DEVNULL if devnull_out else log
         # Detach method: start_new_session runs setsid in the child. The child leads its own session and group, so it outlives this shell.
+        # The systemd scope from scoped() also keeps it alive when the cgroup of the caller is cleaned up.
         p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=log, start_new_session=True, close_fds=True)
     finally:
         os.close(log)
@@ -496,7 +582,12 @@ def die_on_signal(signum, _frame):  # SIGTERM and SIGHUP run the same rollback a
 
 def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
     expiry_for(cfg)  # an expiresAt in the past is an error before anything starts
-    token = os.environ.get("REVIEW_TOKEN") or secrets.token_urlsafe(24)  # REVIEW_TOKEN keeps links that were already sent
+    tf = token_file(rd, cfg)
+    filed = read_token_file(tf) if tf else None
+    env_tok = os.environ.get("REVIEW_TOKEN")
+    if env_tok and filed and env_tok != filed:
+        eprint(f"warning: REVIEW_TOKEN and tokenFile {tf} hold different tokens. up uses REVIEW_TOKEN, so links with the tokenFile token stop working")
+    token = env_tok or filed or secrets.token_urlsafe(24)  # REVIEW_TOKEN and tokenFile keep links that were already sent
     if not TOKEN_RX.fullmatch(token):
         die(2, "REVIEW_TOKEN must have 16 to 200 characters from A-Z a-z 0-9 _ . ~ -")
     envs = {}
@@ -519,6 +610,8 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
             if any(r["status"] == "FAIL" for r in rows):
                 print_preflight(rows)
                 return 1
+        if tf and not filed:  # only a fresh start writes it. An up that finds the review running returned above
+            write_token_file(tf, token)
         expiry = expiry_for(cfg)
         host = cfg["publicHost"]
         if not host and funnel:
@@ -546,7 +639,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                 env.update({k: sub_port(v, a["port"]) for k, v in a["env"].items()})
                 argv = [sub_port(x, a["port"]) for x in a["command"]]
                 try:
-                    p, info = spawn(rd, argv, rel(rd, a["cwd"]), env, f"app-{a['name']}.log")
+                    p, info = spawn(rd, argv, rel(rd, a["cwd"]), env, f"app-{a['name']}.log", project=cfg["project"])
                 except OSError as e:
                     do_down(rd, st)
                     die(4, f"app {a['name']} could not start: {e.strerror}")
@@ -574,7 +667,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
             if cfg["proxy"]["envFile"]:
                 env.update(envs[rd / cfg["proxy"]["envFile"]])
             env["REVIEW_TOKEN"] = token
-            p, info = spawn(rd, argv, rd, env, "proxy.log", devnull_out=True)  # the proxy prints the link on stdout. Nothing may keep it.
+            p, info = spawn(rd, argv, rd, env, "proxy.log", devnull_out=True, project=cfg["project"])  # the proxy prints the link on stdout. Nothing may keep it.
             st["components"].append({"name": "proxy", "kind": "proxy", "port": pport, **info})
             pidfile(rd, "proxy", p.pid)
             save_state(rd, st)
@@ -597,7 +690,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                     die(5, OPERATOR_FIX if SUDO_CASE.search(out) else (out.strip() or "tailscale funnel failed to run"))
             if expiry:
                 argv = [sys.executable, str(Path(__file__).resolve()), "-C", str(rd), "_watchdog"]
-                p, info = spawn(rd, argv, rd, child_env(), "watchdog.log")
+                p, info = spawn(rd, argv, rd, child_env(), "watchdog.log", project=cfg["project"])
                 st["components"].append({"name": "watchdog", "kind": "watchdog", **info})
                 pidfile(rd, "watchdog", p.pid)
                 save_state(rd, st)
@@ -826,7 +919,7 @@ def build_parser():
     p.add_argument("--local", action="store_true", help="use the local proxy port, not the public host")
     p.add_argument("--json", action="store_true")
     p.add_argument("--screenshots-dir")
-    sub.add_parser("link", help="print the share link")
+    sub.add_parser("link", help="print the share link and check that the proxy accepts it")
     sub.add_parser("_watchdog")
     return ap
 
@@ -848,9 +941,12 @@ def main(argv=None):
             st = need_state(rd)
             tok = read_token(rd)
             if not tok:
-                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN")
-            print(share_link(st, tok))
-            return 0
+                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN or tokenFile")
+            url = share_link(st, tok)
+            print(url, flush=True)
+            line, code = link_check(url)
+            eprint(line)
+            return code
         if a.cmd == "preflight":
             try:
                 cfg = load_config(rd)
@@ -868,7 +964,7 @@ def main(argv=None):
             st = need_state(rd)
             tok = read_token(rd)
             if not tok:
-                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN")
+                die(6, "Cannot read the review token. On Linux it comes from the running proxy. Elsewhere set REVIEW_TOKEN or tokenFile")
             sys.path.insert(0, str(HERE))
             import review_verify
             shots = Path(a.screenshots_dir) if a.screenshots_dir else rd / RUN / "verify"

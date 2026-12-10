@@ -1100,6 +1100,11 @@ def run_frame(browser, tmp):
 
     page = state["page"]
 
+    @check("frame: the iframe bottom stays above the review bar top")
+    def _():
+        r = page.evaluate("() => ({f: document.getElementById('cmt-frame').getBoundingClientRect().bottom, b: document.querySelector('.cmt-bar').getBoundingClientRect().top})")
+        assert r["f"] <= r["b"], r
+
     @check("R7: the real proxy without a session block. No /__review/session request, no console error")
     def _():
         p = ctx.new_page()

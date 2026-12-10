@@ -16,6 +16,8 @@ Routes (the proxy listens on 127.0.0.1 only). The first match ends the request:
   /__review/reset          POST: run the reset command from review.json
   /__review/api/comments   comments API, same contract as assets/worker/worker.js, stored in a JSON file
   /__review/session        optional server-side auto-login
+  /__review/ask            POST a question. The proxy streams the answer. 404 when review.json has no ask block
+  /__review/ask.js         the Ask panel, also ask.css, ask-pick.js, and vendor/deep-chat-2.5.1.js. 404 when ask is off
   mock rules               canned JSON answers from review.json
   read-only check          403 for POST, PUT, PATCH and DELETE that are not in allowWrite
   everything else          reverse proxy to the upstream with the longest matching route prefix
@@ -36,6 +38,7 @@ import os
 import posixpath
 import re
 import secrets
+import shutil
 import select
 import shlex
 import signal
@@ -57,6 +60,12 @@ PREFIX = review_config.PREFIX
 # The wrapper page loads the comment layer from these two URLs. The files are the canonical layer of the sibling skill mockup-review.
 LAYER_DIR = Path(__file__).resolve().parent.parent.parent / "mockup-review" / "assets" / "layer"
 LAYER_FILES = {"layer.css": "text/css; charset=utf-8", "layer.js": "text/javascript; charset=utf-8"}
+ASK_FILES = {"ask.js": "text/javascript; charset=utf-8", "ask-pick.js": "text/javascript; charset=utf-8", "ask.css": "text/css; charset=utf-8", "vendor/deep-chat-2.5.1.js": "text/javascript"}
+ASK_PREAMBLE = ("Read AGENTS.md first. Answer only from the files in this workspace. "
+                "Cite ticket ids, PR numbers, and path:line. Answer in the language of the question. Keep it short.")
+ELEMENT_KEYS = ("screen", "selector", "tag", "role", "name", "text", "nearby")
+# cursor-agent session ids are UUIDs. A value that starts with "-" would become an agent option.
+CHAT_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 COOKIE = "review_session"
 COOKIE_AGE = 7 * 24 * 3600
 SESSION_TTL = 600
@@ -717,6 +726,7 @@ class Config:
         self.reset = rs and {"argv": rs["command"], "cwd": (self.dir / rs.get("cwd", ".")).resolve(), "timeout": rs.get("timeoutSeconds", 120)}
         self.screens = c["frame"]["screens"]
         self.start_mode = c["startMode"]
+        self.ask = c["ask"]
 
     def wrapper(self):  # the wrapper page: the template with this review's cmt-config
         tpl = Path(__file__).resolve().parent.parent / "assets" / "template" / "review-frame.html"
@@ -729,10 +739,17 @@ class Config:
                 sys.exit(f"comment layer not found: {LAYER_DIR / name}. live-app-review needs the skill mockup-review next to it")
         cfg = {"project": self.project, "title": self.title, "version": self.version, "reviewNote": self.note,
                "apiBase": PREFIX + "/api/comments", "startMode": self.start_mode, "session": bool(self.session), "frame": {"screens": self.screens}}
+        if self.ask:  # absent means the wrapper bytes stay the same as a review with no ask block
+            links = self.ask.get("links")
+            cfg["ask"] = {"links": links} if links else True
         blob = json.dumps(cfg, indent=2).replace("<", "\\u003c")  # a "</script>" in a note cannot end the block
         html, n = CONFIG_BLOCK.subn(lambda m: m.group(1) + "\n" + blob + "\n" + m.group(3), html, count=1)
         if n != 1:
             sys.exit(f"{tpl}: no cmt-config block")
+        if self.ask:
+            if "</body>" not in html:
+                sys.exit(f"{tpl}: no body end tag")
+            html = html.replace("</body>", '<link rel="stylesheet" href="ask.css">\n<script src="ask-pick.js"></script>\n<script src="ask.js"></script>\n</body>', 1)
         return html.encode("utf-8")
 
     def expiry(self):  # ttl counts from now: the start of this process
@@ -898,6 +915,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.meta()
             if sub == "reset":
                 return self.reset()
+            if sub == "ask":
+                return self.ask()
+            if sub in ASK_FILES:
+                return self.ask_asset(sub)
             return self.static(sub)
         segs = segments(path)
         hit = pick_mock(srv.mocks, self.command, segs)
@@ -1010,6 +1031,112 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply_json(200, sess.get())
         except Fail as e:
             self.reply_json(e.status, {"error": str(e)})
+
+
+    def ask_asset(self, name):
+        if self.server.ask is None:  # the panel files exist only with an ask block, even if the review folder has a file of the same name
+            return self.reply(404, b"Not found")
+        if self.command not in ("GET", "HEAD"):
+            return self.reply(405, b"Method not allowed")
+        path = Path(__file__).resolve().parent.parent / "assets" / "template" / name
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return self.reply(404, b"Not found")
+        self.reply(200, body, ASK_FILES[name])
+
+    def ask(self):
+        srv = self.server
+        if srv.ask is None:
+            return self.reply(404, b"Not found")
+        if self.command != "POST":
+            return self.reply(405, b"Method not allowed", extra=[("Allow", "POST")])
+        try:
+            if self.headers.get("Transfer-Encoding"):
+                raise OverflowError
+            raw = self.read_body(8192)
+        except OverflowError:
+            self.close_connection = True
+            return self.reply_json(411, {"error": "length required"})
+        except ValueError:
+            self.close_connection = True
+            return self.reply_json(413, {"error": "payload too large"})
+        try:
+            body = json.loads(raw.decode("utf-8") if raw else "null")
+        except ValueError:
+            return self.reply_json(400, {"error": "bad json"})
+        if not isinstance(body, dict):
+            return self.reply_json(400, {"error": "bad json"})
+        question, screen, chat = body.get("question"), body.get("screen"), body.get("chatId", None)
+        if not isinstance(question, str) or not 1 <= len(question) <= 2000:
+            return self.reply_json(400, {"error": "bad question"})
+        if not isinstance(screen, str) or len(screen) > 300:
+            return self.reply_json(400, {"error": "bad screen"})
+        if chat is not None and (not isinstance(chat, str) or CHAT_ID.fullmatch(chat) is None):
+            return self.reply_json(400, {"error": "bad chatId"})
+        author = body.get("author")
+        if author is None:
+            author = ""
+        elif not isinstance(author, str) or len(author) > 80:
+            return self.reply_json(400, {"error": "bad author"})
+        try:
+            element = ask_element(body)
+        except ValueError:
+            return self.reply_json(400, {"error": "bad element"})
+        with srv.ask_lock:
+            busy = srv.ask_busy
+            if not busy:
+                srv.ask_busy = True
+        ask_log(srv.runtime_dir, author, screen, element, question, "busy" if busy else "started")
+        if busy:
+            return self.reply_json(429, {"error": "busy"})
+        try:
+            self.run_ask(question, screen, chat, element)
+        finally:
+            with srv.ask_lock:
+                srv.ask_busy = False
+
+    def run_ask(self, question, screen, chat, element=None):
+        """Stream one agent run. The answer is not logged. author never enters the prompt."""
+        cfg = self.server.ask
+        prompt = ask_prompt(screen, question, element)
+        try:
+            chats = self.server.runtime_dir / "ask-chats"
+            chats.mkdir(mode=0o700, parents=True, exist_ok=True)
+            argv, env = ask_child(cfg, self.server.ask_bin, prompt, chat, chats)
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    start_new_session=True, cwd="/", env=env)
+        except OSError:
+            return self.reply_json(500, {"error": "agent failed to start"})
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        dead = False
+
+        def send(event, obj):
+            nonlocal dead
+            if dead:
+                return False
+            try:
+                self.wfile.write(f"event: {event}\ndata: {json.dumps(obj, separators=(',', ':'))}\n\n".encode())
+                self.wfile.flush()
+            except OSError:
+                dead = True
+                return False
+            return True
+
+        try:
+            stream_ask(proc, cfg["timeoutSeconds"], send, self.connection)
+        finally:
+            if proc.poll() is None:
+                kill_group(proc.pid)
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
 
     # -- reverse proxy --
     def forward(self, path):
@@ -1148,6 +1275,328 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s.close()
 
 
+
+def kill_group(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def resolve_cursor_agent():
+    """cursor-agent on PATH is a shim. The proxy runs the file under ~/.local/share/cursor-agent/versions/."""
+    versions = Path.home() / ".local" / "share" / "cursor-agent" / "versions"
+    found = None
+    which = shutil.which("cursor-agent")
+    if which:
+        real = Path(which).resolve()
+        if real.is_file() and versions in real.parents:
+            found = real
+    if found is None and versions.is_dir():
+        cands = sorted(item for item in versions.glob("*/cursor-agent") if item.is_file())
+        found = cands[-1] if cands else None
+    if found is None:
+        sys.exit("ask: cursor-agent was not found under ~/.local/share/cursor-agent/versions")
+    return found
+
+
+def bind_sys(args, path):
+    item = Path(path)
+    if item.is_symlink():
+        args.extend(["--symlink", os.readlink(item), path])
+    elif item.is_dir():
+        args.extend(["--ro-bind", path, path])
+
+
+def ask_log(runtime, author, screen, element, question, result):
+    """One JSON line per valid question. A failed write does not stop the answer. Never log a cookie, a token, or a chat id."""
+    row = {"time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "author": author, "screen": screen, "element": element, "question": question, "result": result}
+    path = runtime / "ask-log.jsonl"
+    try:
+        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+        data = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+        fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.fchmod(fd, 0o600)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+    except OSError:
+        return
+
+
+def ask_element(body):
+    """The optional element map, or None. ValueError means the value is not that map."""
+    if "element" not in body:
+        return None
+    el = body["element"]
+    if not isinstance(el, dict) or set(el) != set(ELEMENT_KEYS):
+        raise ValueError("bad element")
+    if any(not isinstance(el[key], str) for key in ELEMENT_KEYS):
+        raise ValueError("bad element")
+    packed = json.dumps({key: el[key] for key in ELEMENT_KEYS}, separators=(",", ":"), ensure_ascii=False)
+    if len(packed) > 2000:
+        raise ValueError("bad element")
+    return {key: el[key] for key in ELEMENT_KEYS}
+
+
+def ask_prompt(screen, question, element):
+    """One prompt string. Element lines are text in that string. They are not argv options."""
+    lines = [ASK_PREAMBLE]
+    if element is not None:
+        lines.append("When a selected element is given, answer about that element first.")
+        lines.append("Reviewer screen: " + screen)
+        lines.append('Selected element: ' + element["tag"] + ' "' + element["name"] + '"')
+        lines.append("Selector: " + element["selector"])
+        lines.append("Text: " + element["text"])
+        lines.append("Nearby: " + element["nearby"])
+    else:
+        lines.append("Reviewer screen: " + screen)
+    lines.append("Question: " + question)
+    return "\n".join(lines)
+
+
+
+def ask_step_label(ev):
+    """One short English label for a tool start. The /kb/ prefix is removed."""
+    tc = ev.get("tool_call") if isinstance(ev, dict) else None
+    name = ""
+    args = {}
+    if isinstance(tc, dict):
+        for key, val in tc.items():
+            if isinstance(key, str) and key.endswith("ToolCall") and isinstance(val, dict):
+                name = key[:-len("ToolCall")]
+                raw = val.get("args")
+                args = raw if isinstance(raw, dict) else {}
+                break
+
+    def clip(value):
+        text = " ".join(str(value or "").split())
+        if text.startswith("/kb/"):
+            text = text[len("/kb/"):]
+        elif text == "/kb":
+            text = ""
+        return text
+
+    if name == "read":
+        path = clip(args.get("path") or args.get("target_file") or "")
+        label = f"Reading {path}" if path else "Reading a file"
+    elif name in ("grep", "ripgrep", "glob", "search", "semSearch", "semanticSearch", "webSearch"):
+        query = args.get("pattern") or args.get("query") or args.get("globPattern") or args.get("searchTerm") or ""
+        query = clip(query)
+        label = f"Searching \"{query}\"" if query else "Searching"
+    else:
+        tool = clip(name) or "a tool"
+        label = "Using " + tool
+    return label[:120]
+
+
+def ask_events(line):
+    """One stream-json line becomes a delta, a step, a done, an error, or None. The result text is not a second delta."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict):
+        return None
+    sid = ev.get("session_id") if isinstance(ev.get("session_id"), str) else None
+    kind = ev.get("type")
+    if kind == "assistant":
+        # Partial events carry timestamp_ms. The summary events (model_call_id, or no timestamp_ms) repeat the same text.
+        if "model_call_id" in ev or "timestamp_ms" not in ev:
+            return ("meta", None, sid)
+        msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+        parts = msg.get("content") if isinstance(msg.get("content"), list) else []
+        texts = [part.get("text") for part in parts if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)]
+        return ("delta", "".join(texts), sid) if texts else ("meta", None, sid)
+    if kind == "result":
+        if ev.get("is_error") is True or ev.get("subtype") not in (None, "success"):
+            msg = ev.get("result") if isinstance(ev.get("result"), str) and ev.get("result") else "The agent failed."
+            return ("error", msg[:500], sid)
+        return ("done", None, sid)
+    if kind == "tool_call" and ev.get("subtype") == "started":
+        return ("step", ask_step_label(ev), sid)
+    if sid:
+        return ("meta", None, sid)
+    return None
+
+
+def take_ask_line(raw, send, box):
+    parsed = ask_events(raw.decode("utf-8", "replace"))
+    if not parsed:
+        return False
+    kind, text, found = parsed
+    if found:
+        box["sid"] = found
+
+    def emit(event, obj):
+        if send(event, obj) is False:
+            box["dead"] = True
+            return True
+        return event != "delta"
+
+    if kind == "step":
+        box["gap"] = box.get("any", False)  # the next text chunk still starts a new paragraph
+        if send("step", {"label": text or "Using a tool"}) is False:
+            box["dead"] = True
+            return True
+    if kind == "delta" and text:
+        if box.pop("gap", False):
+            text = "\n\n" + text
+        box["any"] = True
+        return emit("delta", {"text": text})
+    if kind == "error":
+        return emit("error", {"message": text}) or True
+    if kind == "done":
+        return emit("done", {"chatId": box.get("sid") or ""}) or True
+    return False
+
+
+def stream_ask(proc, timeout, send, client=None):
+    deadline = time.monotonic() + timeout
+    buf = b""
+    sid = ""
+    closed = False
+    dead = False
+    fd = proc.stdout.fileno()
+    box = {}  # Kept across lines: the text gap after a tool call needs the earlier state.
+
+    def feed(raw):
+        nonlocal sid, closed, dead
+        stop = take_ask_line(raw, send, box)
+        if box.get("sid"):
+            sid = box["sid"]
+        if box.get("dead"):
+            dead = True
+            kill_group(proc.pid)
+        if stop or dead:
+            closed = True
+
+    while not closed:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            kill_group(proc.pid)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            send("error", {"message": "The agent timed out."})
+            return
+        watch = [fd, client] if client is not None else [fd]
+        ready, _, _ = select.select(watch, [], [], min(left, 0.5))
+        if client is not None and client in ready:
+            # The reviewer pressed stop or left. Stop the agent now, not at its next output line.
+            try:
+                still_open = client.recv(1, socket.MSG_PEEK)
+            except OSError:
+                still_open = b""
+            if not still_open:
+                dead = True
+                kill_group(proc.pid)
+                break
+            client = None
+        if fd not in ready:
+            if proc.poll() is not None:
+                break
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        while b"\n" in buf:
+            raw, buf = buf.split(b"\n", 1)
+            feed(raw)
+            if closed:
+                break
+    if buf.strip() and not closed:
+        feed(buf)
+    if dead:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return
+    try:
+        code = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        kill_group(proc.pid)
+        code = None
+    if not closed:
+        if code == 0:
+            send("done", {"chatId": sid})
+        else:
+            send("error", {"message": "The agent stopped."})
+
+
+def ask_env():
+    """The child sees this env only. The review token and the login values stay out. A key stays in the env, never in argv."""
+    home = str(Path.home())
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "USER": os.environ.get("USER") or "user", "LANG": os.environ.get("LANG") or "C.UTF-8"}
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    bus = Path(runtime) / "bus"
+    if bus.exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+        env["XDG_RUNTIME_DIR"] = runtime
+        # cursor-agent reads its keyring login only when DISPLAY is set. No display socket is bound.
+        env["DISPLAY"] = ":0"
+    for key in ("CURSOR_API_KEY", "CURSOR_API_ENDPOINT"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    return env
+
+
+def ask_child(cfg, agent_bin, prompt, chat, chat_dir=None):
+    """argv and env for one run. A custom command is the test double and skips the jail. cursor-agent always runs in bwrap."""
+    model = cfg["model"]
+    if cfg["command"] != "cursor-agent":
+        argv = [cfg["command"], "-p", "--mode", "ask", "--trust", "--output-format", "stream-json", "--stream-partial-output",
+                "--model", model, "--workspace", cfg["workspace"]]
+        if chat:
+            argv.extend(["--resume", chat])
+        argv.append(prompt)
+        return argv, ask_env()
+    home = Path.home()
+    agent = Path(agent_bin)
+    args = ["bwrap", "--die-with-parent", "--unshare-pid", "--share-net", "--proc", "/proc", "--dev", "/dev",
+            "--tmpfs", "/tmp", "--tmpfs", str(home), "--chdir", "/kb"]
+    for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc"):
+        bind_sys(args, path)
+    resolv = Path("/etc/resolv.conf")
+    if resolv.is_symlink():
+        target = resolv.resolve()
+        if target.is_file() and not str(target).startswith("/etc/"):
+            args.extend(["--ro-bind", str(target), str(target)])
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    bus = Path(runtime) / "bus"
+    if bus.exists():
+        args.extend(["--bind", str(bus), str(bus)])
+    args.extend(["--ro-bind", str(agent.parent), str(agent.parent)])
+    cursor = home / ".cursor"
+    conf = home / ".config" / "cursor"
+    args.extend(["--dir", str(cursor), "--tmpfs", str(cursor / "projects"), "--dir", str(conf)])
+    if chat_dir:
+        # The home is a new tmpfs on each run. Chats live in the review runtime folder, so --resume finds them.
+        args.extend(["--bind", str(chat_dir), str(cursor / "chats")])
+    for name in ("auth.json", "cli-config.json"):
+        src = conf / name
+        if src.is_file():
+            args.extend(["--ro-bind", str(src), str(src)])
+    args.extend(["--ro-bind", cfg["workspace"], "/kb", "--", str(agent), "-p", "--mode", "ask", "--trust", "--sandbox", "enabled",
+                 "--output-format", "stream-json", "--stream-partial-output", "--model", model, "--workspace", "/kb"])
+    if chat:
+        args.extend(["--resume", chat])
+    args.append(prompt)
+    return args, ask_env()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Token-gated review proxy for a running web app. review.json holds all settings.")
     ap.add_argument("--config", required=True, help="review.json. The review folder is the folder of this file")
@@ -1158,6 +1607,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     cfg = Config(a.config)
+    ask_bin = resolve_cursor_agent() if cfg.ask and cfg.ask["command"] == "cursor-agent" else None
     if a.check:
         cfg.wrapper()  # the template and the layer files must exist
         print("ok")
@@ -1192,6 +1642,7 @@ def main(argv=None):
     srv.wrapper = cfg.wrapper()
     srv.hidden = {comments, cfg.path} | ({cfg.mocks_file} if cfg.mocks_file else set()) | cfg.env_files
     SECRET_ENV.update(login_vars(cfg.session))
+    srv.ask, srv.ask_bin, srv.ask_lock, srv.ask_busy = cfg.ask, ask_bin, threading.Lock(), False
     srv.expires_at = parse_time(a.expires_at, "--expires-at") if a.expires_at else cfg.expiry()
     link = f"https://{host}{PREFIX}/?t={token}" if host else f"http://127.0.0.1:{srv.server_address[1]}{PREFIX}/?t={token}"
     print(f"review-proxy: listening on 127.0.0.1:{srv.server_address[1]}, comments in {comments}", file=sys.stderr)

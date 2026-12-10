@@ -1410,6 +1410,45 @@ def main():
         out = review_config.validate(cfg)
         assert out["startMode"] == "browse" and out["frame"]["screens"][1]["prefill"] == steps and "prefill" not in out["frame"]["screens"][2]
 
+    @check("config: a valid ask block passes, and a relative workspace fails")
+    def _():
+        cfg = json.loads((FIX / "review.json").read_text())
+        ws = TMP / "ask-config-ws"
+        ws.mkdir(exist_ok=True)
+        cfg["ask"] = {"workspace": str(ws), "model": "grok-4.7-high"}
+        out = review_config.validate(cfg)
+        assert out["ask"] == {"workspace": os.path.realpath(str(ws)), "model": "grok-4.7-high", "timeoutSeconds": 180, "command": "cursor-agent"}
+        cfg["ask"]["workspace"] = "kb/relative"
+        try:
+            review_config.validate(cfg)
+        except review_config.ConfigError as e:
+            assert e.code == 2 and "absolute" in str(e), e
+        else:
+            raise AssertionError("relative workspace was accepted")
+
+    @check("config: ask.links rejects an http url and a match with no capture group, and a good item passes")
+    def _():
+        cfg = json.loads((FIX / "review.json").read_text())
+        ws = TMP / "ask-links-ws"
+        ws.mkdir(exist_ok=True)
+        good = {"match": r"#(\d{5})", "url": "https://github.com/example-org/example-repo/pull/$1"}
+        cfg["ask"] = {"workspace": str(ws), "model": "grok-4.7-high", "links": [good]}
+        assert review_config.validate(cfg)["ask"]["links"] == [good]
+        cfg["ask"]["links"] = [{"match": r"#(\d{5})", "url": "http://example.com/$1"}]
+        try:
+            review_config.validate(cfg)
+        except review_config.ConfigError as e:
+            assert e.code == 2 and "https://" in str(e), e
+        else:
+            raise AssertionError("http url was accepted")
+        cfg["ask"]["links"] = [{"match": r"#\d{5}", "url": "https://example.com/$1"}]
+        try:
+            review_config.validate(cfg)
+        except review_config.ConfigError as e:
+            assert e.code == 2 and "capture" in str(e), e
+        else:
+            raise AssertionError("a match with no capture group was accepted")
+
     def bad_cfg(name, edit, needle, files=None, env=None):   # what only the proxy can check: it builds the path patterns, the mock rules and the login
         @check(f"config error (proxy only): {name}")
         def _():
@@ -1455,6 +1494,198 @@ def main():
     http_contract(app, api_srv, proxy, review_dir)
     comments_contract()
     misc_contract()
+    ask_contract()
+
+
+def ask_contract():
+    """The Ask panel is off unless review.json has an ask block. A fake command stands in for cursor-agent."""
+    ws = TMP / "ask-ws"
+    ws.mkdir(exist_ok=True)
+
+    def fake(name, body):
+        path = TMP / name
+        path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def with_ask(command):
+        def edit(cfg):
+            cfg["ask"] = {"workspace": str(ws), "model": "grok-4.7-high", "command": str(command), "timeoutSeconds": 30}
+        return edit
+
+    stream = fake("ask-stream.py", """import json
+sid = "11111111-2222-4333-8444-555555555555"
+def say(text, **extra):
+    print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}, "session_id": sid, **extra}), flush=True)
+say("Look", timestamp_ms=1)
+say("Look", timestamp_ms=2, model_call_id="m1")
+print(json.dumps({"type": "tool_call", "subtype": "started", "session_id": sid}), flush=True)
+say("Hel", timestamp_ms=3)
+say("lo", timestamp_ms=4)
+say("LookHello")
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "LookHello", "session_id": sid}), flush=True)
+""")
+    slow = fake("ask-slow.py", """import json, time
+time.sleep(2)
+print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Slow"}]}, "session_id": "chat-2", "timestamp_ms": 1}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "Slow", "session_id": "chat-2"}), flush=True)
+""")
+
+    @check("ask: the endpoint streams delta then done, and the wrapper loads the panel")
+    def _():
+        pxy = started(review(with_ask(stream)))
+        html = pxy.get("/__review/").text
+        assert 'src="ask.js"' in html and 'href="ask.css"' in html and 'src="ask-pick.js"' in html
+        assert html.index('src="ask-pick.js"') < html.index('src="ask.js"')
+        assert config_block(html)["ask"] is True
+        assert pxy.get("/__review/ask.js").status == 200 and b"Ask" in pxy.get("/__review/ask.js").body
+        assert pxy.get("/__review/ask-pick.js").status == 200 and b"ReviewAskPick" in pxy.get("/__review/ask-pick.js").body
+        assert pxy.get("/__review/ask.css").status == 200
+        r = pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/"})
+        assert r.status == 200 and r.headers["content-type"].startswith("text/event-stream"), (r.status, r.headers.get("content-type"))
+        assert r.body.find(b"event: delta") < r.body.find(b"event: done")
+        texts = [json.loads(line[6:])["text"] for line in r.body.decode().splitlines() if line.startswith("data: ") and '"text"' in line]
+        assert "".join(texts) == "Look\n\nHello", texts
+        assert b'"chatId":"11111111-2222-4333-8444-555555555555"' in r.body
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "chatId": "-f"}).status == 400
+
+    @check("ask: a second request during a run gets 429")
+    def _():
+        pxy = started(review(with_ask(slow)))
+        box = {}
+
+        def run():
+            box["r"] = pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/"})
+
+        t = threading.Thread(target=run)
+        t.start()
+        time.sleep(0.4)
+        seen = pxy.post_json("/__review/ask", {"question": "Next", "screen": "path:/"})
+        t.join(timeout=10)
+        assert seen.status == 429 and seen.json() == {"error": "busy"}, (seen.status, seen.text[:200])
+        assert box["r"].status == 200 and b"event: delta" in box["r"].body and b"event: done" in box["r"].body
+
+    echo = fake("ask-echo.py", """import json, sys
+text = sys.argv[-1]
+sid = "11111111-2222-4333-8444-555555555555"
+print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}, "session_id": sid, "timestamp_ms": 1}), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "session_id": sid}), flush=True)
+""")
+
+    def deltas(body):
+        texts = []
+        for line in body.decode().splitlines():
+            if line.startswith("data: ") and '"text"' in line:
+                texts.append(json.loads(line[6:])["text"])
+        return "".join(texts)
+
+    element = {
+        "screen": "path:/cases", "selector": "#go", "tag": "button", "role": "button",
+        "name": "Go", "text": "Go now", "nearby": "Case row",
+    }
+
+    @check("ask: a valid element reaches the prompt as text before the question")
+    def _():
+        pxy = started(review(with_ask(echo)))
+        r = pxy.post_json("/__review/ask", {"question": "Why this?", "screen": "path:/cases", "element": element})
+        assert r.status == 200, (r.status, r.text[:300])
+        got = deltas(r.body)
+        pre = got.index("When a selected element is given, answer about that element first.")
+        sel = got.index('Selected element: button "Go"')
+        ask = got.index("Question: Why this?")
+        assert pre < sel < got.index("Selector: #go") < got.index("Text: Go now") < got.index("Nearby: Case row") < ask, got[:500]
+        assert got.startswith("Read AGENTS.md first."), got[:80]
+
+    @check("ask: an element with an unknown key, a non-string, or over 2000 characters gets 400")
+    def _():
+        pxy = started(review(with_ask(echo)))
+        extra = dict(element, extra="no")
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "element": extra}).status == 400
+        missing = dict(element)
+        del missing["nearby"]
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "element": missing}).status == 400
+        typed = dict(element, role=1)
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "element": typed}).status == 400
+        huge = dict(element, text="x" * 2000)
+        assert len(json.dumps({k: huge[k] for k in ("screen", "selector", "tag", "role", "name", "text", "nearby")}, separators=(",", ":"), ensure_ascii=False)) > 2000
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "element": huge}).status == 400
+
+    step = fake("ask-step.py", """import json
+sid = "11111111-2222-4333-8444-555555555555"
+print(json.dumps({"type": "tool_call", "subtype": "started", "session_id": sid, "tool_call": {"readToolCall": {"args": {"path": "/kb/tickets/PROJ-123.md"}}}}, ensure_ascii=False), flush=True)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "session_id": sid}), flush=True)
+""")
+
+    @check("ask: the deep-chat file is served when ask is on and is 404 without it")
+    def _():
+        pxy = started(review(with_ask(stream)))
+        r = pxy.get("/__review/vendor/deep-chat-2.5.1.js")
+        assert r.status == 200 and r.headers["content-type"].split(";")[0].strip() == "text/javascript", (r.status, r.headers.get("content-type"))
+        assert b'customElements.define("deep-chat"' in r.body
+        off = started(review())
+        assert off.get("/__review/vendor/deep-chat-2.5.1.js").status == 404
+
+    @check("ask: a tool_call started line produces one step event and the label has no /kb/ prefix")
+    def _():
+        pxy = started(review(with_ask(step)))
+        r = pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/"})
+        assert r.status == 200, (r.status, r.text[:200])
+        events = [line[7:] for line in r.body.decode().splitlines() if line.startswith("event: ")]
+        assert events.count("step") == 1, events
+        labels = [json.loads(line[6:])["label"] for line in r.body.decode().splitlines() if line.startswith("data: ") and '"label"' in line]
+        assert labels == ["Reading tickets/PROJ-123.md"], labels
+        assert "/kb/" not in labels[0]
+
+    @check("ask: a client that disconnects frees the agent at once, not at its next output")
+    def _():
+        pxy = started(review(with_ask(slow)))
+        body = json.dumps({"question": "Hi", "screen": "path:/"}).encode()
+        sock = socket.create_connection(("127.0.0.1", pxy.port), timeout=5)
+        sock.sendall(b"POST /__review/ask HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: " + pxy.cookie.encode()
+                     + b"\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        assert sock.recv(64).startswith(b"HTTP/1.1 200"), "the run did not start"
+        sock.close()
+        start = time.monotonic()
+        while pxy.post_json("/__review/ask", {"question": "Next", "screen": "path:/"}).status == 429:
+            assert time.monotonic() - start < 1.5, "the busy flag stayed set after the client left"
+            time.sleep(0.1)
+
+    @check("ask: the wrapper config holds links when they are set, and ask true when they are not")
+    def _():
+        links = [{"match": r"#(\d{5})", "url": "https://github.com/example-org/example-repo/pull/$1"}]
+        def edit(cfg):
+            cfg["ask"] = {"workspace": str(ws), "model": "grok-4.7-high", "command": str(stream), "timeoutSeconds": 30, "links": links}
+        on = started(review(edit))
+        assert config_block(on.get("/__review/").text)["ask"] == {"links": links}
+        off = started(review(with_ask(stream)))
+        assert config_block(off.get("/__review/").text)["ask"] is True
+
+    @check("ask: one question writes one log line with mode 0600, and a numeric author gets 400 with no extra line")
+    def _():
+        d = review(with_ask(echo))
+        pxy = started(d)
+        r = pxy.post_json("/__review/ask", {"question": "Where is the PR?", "screen": "path:/cases", "author": "Ada"})
+        assert r.status == 200, (r.status, r.text[:200])
+        assert "Ada" not in deltas(r.body)
+        log = d / ".review" / "ask-log.jsonl"
+        assert (log.stat().st_mode & 0o777) == 0o600, oct(log.stat().st_mode)
+        lines = log.read_text(encoding="utf-8").splitlines()
+        assert len(lines) == 1, lines
+        row = json.loads(lines[0])
+        assert row["author"] == "Ada" and row["screen"] == "path:/cases" and row["question"] == "Where is the PR?"
+        assert row["result"] == "started" and "chatId" not in row
+        bad = pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/", "author": 3})
+        assert bad.status == 400
+        assert len(log.read_text(encoding="utf-8").splitlines()) == 1
+
+    @check("ask: without an ask block the route and the panel files are 404, and the wrapper has no ask reference")
+    def _():
+        pxy = started(review())
+        assert pxy.post_json("/__review/ask", {"question": "Hi", "screen": "path:/"}).status == 404
+        assert pxy.get("/__review/ask.js").status == 404 and pxy.get("/__review/ask.css").status == 404
+        assert pxy.get("/__review/ask-pick.js").status == 404
+        html = pxy.get("/__review/").text
+        assert "ask.js" not in html and "ask.css" not in html and "ask-pick" not in html and "ask" not in config_block(html)
 
 
 if __name__ == "__main__":

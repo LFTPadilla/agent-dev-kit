@@ -30,7 +30,8 @@ reviewer ──► Funnel (HTTPS) ──► review-proxy.py 127.0.0.1:8787 ─�
                                   expiry, token gate, cookie      ├─ mocks      answered by the proxy
                                   mocks, read-only                ├─ /api   ──► API app
                                                                   └─ /      ──► web app
-review.py up ──► checks review.json, starts the apps, the proxy, Funnel, and a watchdog. Each one runs in its own session.
+review.py up ──► checks review.json, starts the apps, the proxy, Funnel, and a watchdog. Each one runs in its own session,
+             and in its own systemd user scope when systemd is present.
 ```
 
 In this file, `SKILL` means the folder that holds this `SKILL.md`. The sibling skill `mockup-review` must sit next to it: the proxy serves its layer files.
@@ -68,7 +69,7 @@ All commands take `-C <review folder>`. Without it, they use the current folder.
 | `review.py status [--json]` | Shows each component, its state, and the time left. Exit code 1 when one is not healthy |
 | `review.py logs [NAME] [-n N] [-f]` | Shows the log of `proxy`, `watchdog`, or an app |
 | `review.py verify [--local]` | Opens the link like a reviewer. Loads each tab in headless Chromium and saves one PNG per tab. A public verify retries the gate check for up to 60 s, because Funnel needs time to start. It reports the wait. `REVIEW_VERIFY_WAIT` (seconds) changes the limit |
-| `review.py link` | Prints the share link again |
+| `review.py link` | Prints the share link again. Then it sends one GET to the link and prints `link check: ...` on stderr. Exit 1 when the proxy refuses the token (403) |
 | `review.py down` | Turns Funnel off, stops the watchdog, the proxy, and the managed apps. It is safe to run twice |
 | `uv run --with playwright python SKILL/scripts/test_browser.py` | Browser tests: the layer, the proxy, and the whole stack |
 | `python3 SKILL/scripts/test_proxy.py` and `test_review_cli.py` | Proxy and command line tests. They need no browser |
@@ -94,6 +95,8 @@ Exit codes: 0 success, 1 a check failed, 2 usage or invalid config, 3 security r
 4. Get the human to approve before `up --funnel`. Funnel is public on the internet. `review.py` never runs `sudo`.
 5. Credentials go only in an env file with mode 0600, or in the shell environment.
 6. Never write the token into the repo, a doc, or a commit. The link is a password.
+   To keep sent links valid across `down` and `up`, set `tokenFile` in `review.json` to a 0600 file outside the review folder. Without it, every `up` makes a new token and breaks the old links.
+   Run `review.py link` before you send a link. Send it only after `link check: 302 ok`.
 7. Tell every reviewer before you press Reset. It changes the data for all of them.
 8. The auto-login token goes into the reviewer's browser storage. Use a short-lived token and an account with minimal rights.
 9. Run `review.py down` after the review.
@@ -108,6 +111,14 @@ Exit codes: 0 success, 1 a check failed, 2 usage or invalid config, 3 security r
 | `up` exits 2 and names `funnel.mode` | The old external Funnel mode was removed. Delete `mode` from the `funnel` block |
 | Reviewer sees "This review has ended" or a connection error | The expiry time passed. Set a new `ttl`, run `down`, then `up` for a new link |
 | Reviewer sees "Review paused" | An app is down. Run `review.py status` and `review.py logs <name>` |
+
+## Ask
+
+`ask` is optional. Add it when a reviewer may ask questions about one knowledge folder.
+The wrapper then shows an Ask panel. The panel calls `POST /__review/ask`.
+The proxy runs `cursor-agent` in ask mode inside a bubblewrap jail. The agent can read only that folder.
+Without an `ask` block, the panel and the route do not exist.
+`references/config.md` lists the keys.
 
 ## References
 

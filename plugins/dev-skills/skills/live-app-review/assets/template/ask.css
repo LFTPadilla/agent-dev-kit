@@ -1,0 +1,18 @@
+/* Ask panel. The comment layer owns the tab bar and the bottom toolbar. This panel stays between them. */
+.ask-panel{position:fixed;left:0;width:400px;max-width:calc(100vw - 32px);z-index:2147482000;display:none;flex-direction:column;overflow:hidden;box-sizing:border-box;background:#fff;border-right:1px solid #d4d4d8;box-shadow:4px 0 16px rgba(0,0,0,.12);color:#18181b;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.ask-panel.ask-on{display:flex}
+.ask-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto;padding:12px;border-bottom:1px solid #e4e4e7}
+.ask-head h2{margin:0;font-size:16px;font-weight:650}
+.ask-tools{display:flex;gap:8px;flex:0 0 auto}
+.ask-tools button,.ask-pick{margin:0;padding:6px 10px;border:1px solid #d4d4d8;border-radius:8px;background:#fff;color:#18181b;font:14px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;cursor:pointer;white-space:nowrap}
+.ask-tools button:hover,.ask-pick:hover{background:#f4f4f5}
+.ask-context{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:0 0 auto;padding:8px 12px;border-bottom:1px solid #e4e4e7}
+.ask-pick{display:inline-flex;align-items:center;gap:6px}
+.ask-pick svg{display:block;flex:0 0 auto}
+.ask-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;flex:0 1 auto;padding:4px 8px;border:1px solid #155dfc;border-radius:999px;background:#e8efff;color:#1447e6;font:13px/1.2 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.ask-chip[hidden]{display:none}
+.ask-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ask-chip-x{margin:0;padding:0 4px;border:0;background:transparent;color:#1447e6;font:16px/1 system-ui,sans-serif;cursor:pointer}
+.ask-chat{flex:1;min-height:0;display:flex}
+.ask-chat deep-chat{display:block;flex:1;width:100%;height:100%;min-height:0}
+.ask-status{margin:12px;color:#3f3f46}

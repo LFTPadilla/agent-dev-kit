@@ -46,3 +46,5 @@ The proxy serves the layer files from `../mockup-review/assets/layer/`. It refus
 5. `review.py` starts every component with `start_new_session`. Each component leads its own session, so it survives the agent shell.
 6. Runtime files live in `<review>/.review/`. The folder has mode 0700 and a `.gitignore` with `*`.
 7. `link` still prints the public link for a state that an older version wrote with `funnel.mode` "external". `down` then turns that Funnel off.
+
+When `systemd-run --user --scope` works, `up` starts each component in its own systemd user scope, named `lar-<project>-<log name>-<unix seconds>`. A cgroup cleanup, for example when an agent ends, then does not stop the component. The scope runs the command in the same process, so the recorded PID is the PID of the app. `down` stops the process group, and systemd removes the empty scope. Without systemd, `up` starts the plain command. There is no setting for this.

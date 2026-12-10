@@ -992,6 +992,11 @@
   document.documentElement.append(root);
   if (screens.length > 1) document.body.prepend(tabs);
   if (FRAME) {
+    // Keep the iframe above the fixed bar: reserve the bar height plus 24 px below it.
+    const reserveBar = () => { document.body.style.paddingBottom = (bar.offsetHeight + 24) + 'px'; };
+    document.body.style.boxSizing = 'border-box';
+    reserveBar();
+    if (window.ResizeObserver) new ResizeObserver(reserveBar).observe(bar);
     frameEl.before(screenNote);   // after the tab bar, before the app
     applyViewport();
     frameEl.addEventListener('load', onFrameLoad);

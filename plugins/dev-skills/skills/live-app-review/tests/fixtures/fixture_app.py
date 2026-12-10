@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -34,9 +35,12 @@ def load():
 
 
 def save(data):
+    # Write a temp file, then rename it. A request in another thread never reads a half-written file
     f = state_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(data), encoding="utf-8")
+    tmp = f.with_name(f"{f.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, f)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

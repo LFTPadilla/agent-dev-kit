@@ -2,6 +2,7 @@
 Python 3.9+, standard library only. validate() returns a normalized copy, or raises ConfigError.
 code 2 means a bad file. code 3 means a security refusal (a secret in the file, or a literal login value).
 """
+import os
 import re
 import shlex
 import sys
@@ -10,6 +11,7 @@ from datetime import datetime, timezone
 PREFIX = "/__review"
 REQ = object()
 SECRET_KEY = re.compile(r"pass|secret|token|key|credential|auth", re.I)
+ASK_RE_BAN = re.compile(r"\(\?P[<>=]|\(\?[aiLmsux]+[:)]")  # named groups and inline flags differ in JavaScript
 FUNNEL_PORTS = (443, 8443, 10000)
 RESERVED = ("proxy", "watchdog", "funnel")  # component names that review.py uses itself
 
@@ -98,10 +100,40 @@ def _prefill(steps, where):
             _str(st, "waitForSelector", w + ".", hi=200)
 
 
+
+def _ask_links(ask):
+    """Optional link rules. None means the key is absent. Each match has one capture group."""
+    if "links" not in ask:
+        return None
+    links = ask["links"]
+    if not isinstance(links, list) or len(links) > 10:
+        die(2, "ask.links must be a list of at most 10 items")
+    out = []
+    for i, item in enumerate(links):
+        w = f"ask.links[{i}]"
+        if not isinstance(item, dict):
+            die(2, f"{w} must be an object")
+        _keys(item, ["match", "url"], w)
+        match = _str(item, "match", w + ".", hi=200)
+        if ASK_RE_BAN.search(match):
+            die(2, f"{w}.match must use syntax that JavaScript reads the same way")
+        try:
+            rx = re.compile(match)
+        except re.error:
+            die(2, f"{w}.match must be a valid regular expression")
+        if rx.groups != 1:
+            die(2, f"{w}.match must have exactly one capture group")
+        url = _str(item, "url", w + ".", hi=2000)
+        if not url.startswith("https://") or url.count("$1") != 1:
+            die(2, f"{w}.url must start with https:// and contain $1 once")
+        out.append({"match": match, "url": url})
+    return out
+
+
 def validate(raw):
     """Return a normalized copy of review.json. Exit 2 for a bad file, exit 3 for a security refusal."""
     top = ["project", "title", "reviewVersion", "reviewNote", "publicHost", "startMode", "funnel", "proxy", "apps", "routes", "session", "readOnly",
-           "allowWrite", "mocks", "mocksFile", "expiresAt", "ttl", "appVersion", "reset", "frame"]
+           "allowWrite", "mocks", "mocksFile", "expiresAt", "ttl", "appVersion", "reset", "frame", "tokenFile", "ask"]
     _keys(raw, top, "review.json")
     c = {"project": _str(raw, "project", "", rx=r"[a-z0-9][a-z0-9-]{0,63}")}
     c["title"] = _str(raw, "title", "", default=c["project"], hi=120)
@@ -196,6 +228,7 @@ def validate(raw):
         if "status" in m:
             _num(m, "status", f"mocks[{i}].", 200, 100, 599)
     c["mocksFile"] = None if raw.get("mocksFile") is None else _str(raw, "mocksFile", "")
+    c["tokenFile"] = None if raw.get("tokenFile") is None else _str(raw, "tokenFile", "", hi=4096)  # review.py reads it. It must be outside the review folder
     c["expiresAt"], c["ttl"] = raw.get("expiresAt"), raw.get("ttl")
     if c["expiresAt"] is not None and c["ttl"] is not None:
         die(2, "Set expiresAt or ttl, not both")
@@ -226,7 +259,7 @@ def validate(raw):
     ids = set()
     for i, s in enumerate(scr):
         w = f"frame.screens[{i}]"
-        _keys(s, ["id", "title", "src", "note", "highlight", "prefill"], w)
+        _keys(s, ["id", "title", "src", "note", "highlight", "prefill", "readySelector"], w)
         sid = _str(s, "id", w + ".", rx=r"[a-z0-9][a-z0-9_-]{0,31}")
         if sid in ids:
             die(2, f"{w}: duplicate id {sid}")
@@ -237,8 +270,25 @@ def validate(raw):
             die(2, f"{w}.src must start with a single /")
         _str(s, "note", w + ".", default="", lo=0, hi=300)
         _str(s, "highlight", w + ".", default="", lo=0, hi=200)
+        _str(s, "readySelector", w + ".", default="", lo=1, hi=200)
         _prefill(s.get("prefill", []), w + ".prefill")
     c["frame"] = {"screens": [dict(s, title=s.get("title", s["id"])) for s in scr]}
+    ask = raw.get("ask")
+    if ask is None:
+        c["ask"] = None
+    else:
+        _keys(ask, ["workspace", "model", "timeoutSeconds", "command", "links"], "ask")
+        ws = _str(ask, "workspace", "ask.", hi=4096)
+        if not os.path.isabs(ws):
+            die(2, "ask.workspace must be an absolute path")
+        if not os.path.isdir(ws):
+            die(2, "ask.workspace must be an existing folder")
+        c["ask"] = {"workspace": os.path.realpath(ws), "model": _str(ask, "model", "ask.", hi=200),
+                    "timeoutSeconds": _num(ask, "timeoutSeconds", "ask.", 180, 10, 600),
+                    "command": _str(ask, "command", "ask.", default="cursor-agent", hi=4096)}
+        links = _ask_links(ask)
+        if links:
+            c["ask"]["links"] = links
     argvs = [(f"app {a['name']}", a["command"]) for a in c["apps"] if a["command"]] + ([("reset.command", r["command"])] if r else [])
     if isinstance(av, dict):
         argvs.append(("appVersion.command", shlex.split(av["command"]) if isinstance(av["command"], str) else av["command"]))

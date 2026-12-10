@@ -28,6 +28,12 @@ DOH = "https://cloudflare-dns.com/dns-query"
 CHROMES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "/usr/bin/chromium"]
 LOAD_JS = ("(function(){var f=document.getElementById('cmt-frame');try{var d=f.contentDocument;"
            "if(d.readyState==='complete'&&!/blank$/.test(d.location.pathname)){return d.body?d.body.innerText:''}}catch(e){}return null})()")
+READY_JS = ("(function(s){try{var d=document.getElementById('cmt-frame').contentDocument;"
+            "return !!(d&&d.querySelector(s))}catch(e){return false}})(%s)")
+IDLE_CAP = 15    # seconds verify waits for the network of a tab to go quiet
+IDLE_QUIET = 0.5  # the network is idle when no request is in flight for this many seconds
+SETTLE = 0.5     # seconds verify waits after network idle, before the ready check and the shot
+READY_CAP = 15   # seconds verify waits for frame.screens[].readySelector
 
 
 class _Tls(http.client.HTTPSConnection):
@@ -154,13 +160,52 @@ def console_errors(events, sid, start):
     return out
 
 
+def wait_network_idle(cdp, sid, start, cap=IDLE_CAP, quiet=IDLE_QUIET):
+    """Read events until no request of the tab is in flight for `quiet` seconds. Stop after `cap` seconds. Return True when idle."""
+    inflight, seen, t0 = set(), start, time.time()
+    calm = t0
+    while True:
+        for m in cdp.events[seen:]:
+            if m.get("sessionId") != sid:
+                continue
+            meth, rid = m.get("method"), m.get("params", {}).get("requestId")
+            if meth == "Network.requestWillBeSent":
+                inflight.add(rid)
+            elif meth in ("Network.loadingFinished", "Network.loadingFailed"):
+                inflight.discard(rid)
+            else:
+                continue
+            calm = time.time()
+        seen = len(cdp.events)
+        now = time.time()
+        if inflight:
+            calm = now
+        elif now - calm >= quiet:
+            return True
+        if now - t0 >= cap:
+            return False
+        cdp.pump(0.1)
+
+
+def wait_ready(cdp, sid, selector, cap=READY_CAP):
+    """Return True when `selector` matches an element in the app frame within `cap` seconds."""
+    end = time.time() + cap
+    while True:
+        js = READY_JS % json.dumps(selector)
+        if cdp.call("Runtime.evaluate", {"expression": js, "returnByValue": True}, sid).get("result", {}).get("value"):
+            return True
+        if time.time() >= end:
+            return False
+        cdp.pump(0.25)
+
+
 def render_tab(cdp, base, token, screen, shots):
     """Return (status, detail) for one screen."""
     sid = None
     tid = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
     try:
         sid = cdp.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
-        for m in ("Page.enable", "Runtime.enable", "Log.enable"):
+        for m in ("Page.enable", "Runtime.enable", "Log.enable", "Network.enable"):
             cdp.call(m, sid=sid)
         cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False}, sid)
         start = len(cdp.events)
@@ -169,8 +214,12 @@ def render_tab(cdp, base, token, screen, shots):
         while text is None and time.time() < end:
             cdp.pump(0.25)
             text = cdp.call("Runtime.evaluate", {"expression": LOAD_JS, "returnByValue": True}, sid).get("result", {}).get("value")
+        ready = True
         if text is not None:
-            cdp.pump(0.5)
+            wait_network_idle(cdp, sid, start)  # a client-rendered app is often still blank when the document is complete
+            cdp.pump(SETTLE)
+            if screen.get("readySelector"):
+                ready = wait_ready(cdp, sid, screen["readySelector"])
             text = cdp.call("Runtime.evaluate", {"expression": LOAD_JS, "returnByValue": True}, sid).get("result", {}).get("value") or text
         try:
             shot = cdp.call("Page.captureScreenshot", {"format": "png"}, sid)["data"]
@@ -182,6 +231,8 @@ def render_tab(cdp, base, token, screen, shots):
         for bad in ("Review paused", "This review has ended"):
             if bad in text:
                 return "FAIL", f"the frame shows: {bad}"
+        if not ready:
+            return "FAIL", f"readySelector did not match within {READY_CAP} s"
         errs = console_errors(cdp.events, sid, start)
         if errs:
             return "WARN", f"{len(errs)} console errors: {errs[0][:160]}"

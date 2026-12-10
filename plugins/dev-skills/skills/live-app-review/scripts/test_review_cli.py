@@ -777,6 +777,24 @@ def _(e):
     assert bad.returncode == 1 and rows["token"]["status"] == "FAIL" and rows["tab:home"]["detail"].startswith("not run"), rows
 
 
+@named("config and verify --local: frame.screens[].readySelector is checked, waits for the element, and fails when it never matches", edit=no_ttl)
+def _(e):
+    c = e.cfg()
+    c["frame"]["screens"][0]["readySelector"] = 7
+    e.save(c)
+    r = e.run("up")
+    assert r.returncode == 2 and "readySelector" in r.stderr, r.stderr
+    c["frame"]["screens"] = [dict(id="orders", title="Orders", src="/orders", readySelector="#order-1"),
+                             dict(id="never", title="Never", src="/settings", readySelector="#no-such-element")]
+    e.save(c)
+    assert e.run("up").returncode == 0
+    v = e.run("verify", "--local", "--json", timeout=180)
+    rows = {x["id"]: x for x in json.loads(v.stdout)["checks"]}
+    assert rows["tab:orders"]["status"] in ("PASS", "WARN"), rows["tab:orders"]
+    assert rows["tab:never"]["status"] == "FAIL" and "readySelector did not match within 15 s" in rows["tab:never"]["detail"], rows["tab:never"]
+    assert v.returncode == 1
+
+
 def no_session(c):
     no_ttl(c)
     c.pop("session")
@@ -1082,6 +1100,97 @@ def _(e):
         assert e.state() is None and not busy(e.api) and not busy(e.proxy)
 
 
+def set_state(e, st):
+    (e.dir / ".review" / "state.json").write_text(json.dumps(st))
+
+
+@named("tokenFile: up creates it (0600), a plain up reuses it, link falls back to it, REVIEW_TOKEN wins with a warning", edit=no_ttl)
+def _(e):
+    home = Path(tempfile.mkdtemp(prefix="lar-home-"))
+    try:
+        f = home / "secrets" / "review.token"  # the parent folder does not exist yet
+        c = e.cfg()
+        c["tokenFile"] = "~/secrets/review.token"
+        e.save(c)
+        r = e.run("up", env=dict(HOME=str(home)))
+        assert r.returncode == 0, r.stderr
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600, oct(f.stat().st_mode)
+        tok = f.read_text().strip()
+        assert e.link(r).endswith("?t=" + tok), "up does not use the token that it wrote"
+        assert tok not in r.stderr and "Wrote the review token" in r.stderr
+        assert e.run("down").returncode == 0
+        c["tokenFile"] = os.path.relpath(f, e.dir)  # a relative path resolves against the review folder
+        e.save(c)
+        again = e.run("up")  # no REVIEW_TOKEN: the token comes from the file, so the old link still works
+        assert again.returncode == 0 and e.link(again) == e.link(r) and "Wrote" not in again.stderr, "a plain up changed the link"
+        st = e.state()
+        saved = json.loads(json.dumps(st))
+        for x in st["components"]:
+            if x["kind"] == "proxy":
+                x["startTicks"] = -1  # the proxy environment cannot be read
+        set_state(e, st)
+        lk = e.run("link")
+        set_state(e, saved)
+        assert lk.returncode == 0 and lk.stdout.strip() == e.link(r) and lk.stderr.strip() == "link check: 302 ok", lk.stderr
+        assert e.run("down").returncode == 0
+        other = secrets.token_urlsafe(24)
+        w = e.run("up", env=dict(REVIEW_TOKEN=other))
+        assert w.returncode == 0 and e.link(w).endswith("?t=" + other) and "hold different tokens" in w.stderr, w.stderr
+        assert tok not in w.stderr + w.stdout and other not in w.stderr
+        assert f.read_text().strip() == tok  # REVIEW_TOKEN does not change the file
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+@named("tokenFile: a bad token (exit 2), a 0644 file and a file in the review folder (exit 3) are refused, no token printed", edit=no_ttl)
+def _(e):
+    d = Path(tempfile.mkdtemp(prefix="lar-tok-"))
+    try:
+        f = d / "review.token"
+        c = e.cfg()
+        c["tokenFile"] = str(f)
+        e.save(c)
+        for bad in ("short", "has space in it 123456789", "x" * 201):
+            f.write_text(bad + "\n")
+            os.chmod(f, 0o600)
+            r = e.run("up")
+            assert r.returncode == 2 and "tokenFile" in r.stderr and bad not in r.stdout + r.stderr, (r.returncode, r.stderr[-200:])
+            assert e.state() is None and not busy(e.api) and not busy(e.proxy)
+        good = secrets.token_urlsafe(24)
+        f.write_text(good)
+        os.chmod(f, 0o644)
+        r = e.run("up")
+        assert r.returncode == 3 and f"chmod 600 {f}" in r.stderr and good not in r.stdout + r.stderr, (r.returncode, r.stderr[-200:])
+        c["tokenFile"] = ".review/token"
+        e.save(c)
+        r = e.run("up")
+        assert r.returncode == 3 and "inside the review folder" in r.stderr and not (e.dir / ".review" / "token").exists(), r.stderr
+        assert e.state() is None and not busy(e.proxy)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+@named("link: checks the link. 302 ok, 403 FAIL exits 1, unreachable keeps exit 0. No token on stderr", edit=no_ttl)
+def _(e):
+    r = e.run("up")
+    assert r.returncode == 0, r.stderr
+    tok = e.link(r).rsplit("t=", 1)[1]
+    ok = e.run("link")
+    assert ok.returncode == 0 and ok.stderr.strip() == "link check: 302 ok", ok.stderr
+    wrong = "w" + secrets.token_hex(12)
+    bad = e.run("link", env=dict(REVIEW_TOKEN=wrong))  # the stub proxy refuses a wrong token with 403
+    assert bad.returncode == 1 and bad.stderr.strip() == "link check: 403 FAIL (token not accepted)", (bad.returncode, bad.stderr)
+    st = e.state()
+    saved = json.loads(json.dumps(st))
+    st["proxyPort"] = free_port()  # nothing listens there
+    set_state(e, st)
+    gone = e.run("link")
+    set_state(e, saved)
+    assert gone.returncode == 0 and gone.stderr.strip() == "link check: unreachable (ConnectionRefusedError)", (gone.returncode, gone.stderr)
+    for x in (ok, bad, gone):
+        assert tok not in x.stderr and wrong not in x.stderr
+
+
 @named("funnel: a permission failure in down prints the sudo line, keeps a marker, and status warns", edit=no_ttl)
 def _(e):
     assert e.run("up", "--funnel").returncode == 0
@@ -1127,6 +1236,34 @@ def _(e):
     e.save(c)
     r = e.run("up")
     assert r.returncode == 2 and "funnel.mode was removed" in r.stderr and OPERATOR_FIX.rstrip(".") in r.stderr, r.stderr
+
+
+@check("scope: with systemd-run, spawn puts the systemd-run --user --scope prefix before the app argv")
+def _():
+    sys.path.insert(0, str(SCRIPTS))
+    import review
+    old = review._scope_ok
+    try:
+        review._scope_ok = True   # mock the check: no systemd needed
+        argv = review.scoped(["python3", "app.py"], "demo", "app-w$b x.log")
+        unit = argv[5]
+        assert argv[:5] == ["systemd-run", "--user", "--scope", "--quiet", "--collect"] and argv[6:] == ["--", "python3", "app.py"], argv
+        assert re.fullmatch(r"--unit=lar-demo-app-w-b-x-\d+", unit), unit
+        assert review.scoped(["no-such-cmd-xyz"], "demo", "app-w.log") == ["no-such-cmd-xyz"]   # Popen must still raise OSError for it
+    finally:
+        review._scope_ok = old
+
+
+@check("scope: without systemd-run, spawn keeps the plain app argv")
+def _():
+    sys.path.insert(0, str(SCRIPTS))
+    import review
+    old = review._scope_ok
+    try:
+        review._scope_ok = False   # mock the check: no systemd
+        assert review.scoped(["python3", "app.py"], "demo", "app-web.log") == ["python3", "app.py"]
+    finally:
+        review._scope_ok = old
 
 
 failed = [(n, e) for n, e in results if e]

@@ -20,7 +20,9 @@ Relative paths resolve against the review folder. A bad file exits with code 2. 
 | `expiresAt` or `ttl` | End of the review. Set one, not both |
 | `appVersion` | A string, or `{"command": [...]}` that prints the version. Shown on comments |
 | `reset` | Command that puts the demo data back. See "Reset" |
-| `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note`, `highlight`, and `prefill` |
+| `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note`, `highlight`, `prefill`, and `readySelector` |
+| `tokenFile` | Optional. A file outside the review folder that keeps the token between runs of `up`. See "The share link and the token" |
+| `ask` | Optional. A read-only agent answers questions about one folder. See "Ask" |
 
 In an `argv` list and in an app `env` value, the text `{port}` becomes the app port. No command runs through a shell.
 
@@ -37,12 +39,33 @@ In an `argv` list and in an app `env` value, the text `{port}` becomes the app p
 
 ## The share link and the token
 
-1. `review.py up` prints the share link once. The link holds the token that the proxy really uses. No file holds the token. The proxy keeps it in its environment.
-2. On Linux, `link` and `verify` read the token from the proxy environment. On other systems set `REVIEW_TOKEN`. `REVIEW_TOKEN` wins when it is set.
+1. `review.py up` prints the share link once. The link holds the token that the proxy really uses. No file in the review folder holds the token. The proxy keeps it in its environment.
+2. `link` and `verify` read the token in this order: `REVIEW_TOKEN`, the proxy environment (Linux), then `tokenFile`.
 3. No log, `state.json`, or message holds the token. Treat the link as a password. Whoever holds it gets the rights of the auto-login account.
-4. When `REVIEW_TOKEN` is set, `up` uses it. It must have 16 to 200 characters from `A-Z a-z 0-9 _ . ~ -`. A bad value exits 2 before anything starts. Use this to move a review and keep the links that you already sent.
-5. When `REVIEW_TOKEN` is not set, every `up` makes a new token. Every old link and cookie becomes invalid.
-6. Pass `REVIEW_TOKEN` in the environment of the command only. Do not write it into a file, the repo, or `review.json`.
+4. `up` takes the token in this order: `REVIEW_TOKEN`, the contents of `tokenFile`, then a new token. A token must have 16 to 200 characters from `A-Z a-z 0-9 _ . ~ -`. A bad value exits 2 before anything starts. The message never shows the token.
+5. Without `REVIEW_TOKEN` and `tokenFile`, every `up` makes a new token. Every old link and cookie becomes invalid.
+6. Pass `REVIEW_TOKEN` in the environment of the command only. Do not write it into the repo or `review.json`.
+
+### Keep links across restarts with `tokenFile`
+
+Set `"tokenFile": "~/.config/live-app-review/<project>.token"` in `review.json`. The path is absolute, or relative to the review folder. `~` expands.
+
+1. When the file does not exist, `up` writes the token that it uses into the file, with mode 0600. It creates the parent folder.
+2. When the file exists, `up` uses its token. A plain `up` after `down` then keeps every link that you already sent.
+3. The file must be yours and have mode 0600, like an env file. Other modes exit 3.
+4. The file must be outside the review folder. A path inside it exits 3.
+5. When `REVIEW_TOKEN` and the file hold different tokens, `up` uses `REVIEW_TOKEN` and prints a warning. Links with the file token then stop working. `up` does not change the file.
+
+### `link` checks the link
+
+After `link` prints the URL, it sends one GET to the URL with a 10 s timeout. It does not follow the redirect. It prints one line on stderr and never prints the token:
+
+| Line | Exit code |
+|---|---|
+| `link check: 302 ok` (or `200 ok`) | 0 |
+| `link check: 403 FAIL (token not accepted)` | 1. Do not send this link |
+| `link check: <status> FAIL (unexpected status)` | 1 |
+| `link check: unreachable (<error class>)` | 0, a warning only. For example, the public host does not resolve from this machine |
 
 ## Funnel
 
@@ -97,6 +120,16 @@ A browser gets the page "Review paused, try again later". Other clients get JSON
 1. `note` shows as plain text under the tab bar when that tab is active.
 2. `highlight` is a CSS selector. The layer outlines each match in the iframe. The Highlights button turns it on and off, and the layer remembers the choice.
 
+## Ready check for `verify`
+
+`review.py verify` opens each tab in headless Chromium and saves a PNG. A client-rendered app (Reflex, React) is often still blank when the document is complete. So `verify` waits before the PNG:
+
+1. It waits until no request of the tab is in flight for 0.5 s. It waits 15 s at most.
+2. It then waits 0.5 s more.
+3. When the screen has `readySelector`, it waits up to 15 s for an element that matches it in the iframe. Use an element that shows only after the data loads, for example `"readySelector": "table tbody tr"`.
+4. When `readySelector` does not match in 15 s, the tab row is `FAIL` with the detail `readySelector did not match within 15 s`.
+5. A WebSocket does not count as a request in flight. A request that stays open (a stream or a long poll) makes `verify` wait the full 15 s.
+
 ## Prefill: sample data for a screen that starts empty
 
 Some pages show data only after the reviewer types in a search box. Add `prefill` to that screen. The layer then does it for the reviewer.
@@ -132,3 +165,74 @@ Some pages show data only after the reviewer types in a search box. Add `prefill
 ## Viewport selector
 
 The toolbar has Desktop, Tablet (834 by 1112), and Mobile (390 by 844) buttons. The iframe resizes and pins move with their elements. The layer remembers the choice.
+
+## Ask
+
+Add `ask` only when a reviewer may ask questions about a knowledge folder.
+Without `ask`, the panel and `POST /__review/ask` do not exist.
+
+| Key | Meaning |
+| `workspace` | Required. An absolute path of an existing folder. The agent can read only this folder |
+| `model` | Required. The model name, for example `grok-4.7-high` |
+| `timeoutSeconds` | Optional. An integer from 10 to 600. The default is 180 |
+| `command` | Optional. The default is `cursor-agent`. A test can name another program |
+| `links` | Optional. At most 10 items. Each item has `match` and `url`. See below |
+
+`links` is optional.
+It holds at most 10 items.
+Each item has `match` and `url`.
+`match` is a regular expression of at most 200 characters with one capture group.
+Use no named group and no inline flag.
+JavaScript must read the pattern the same way.
+`url` starts with `https://` and contains `$1` once.
+The panel builds each link with the captured text in `$1`.
+It does not link text inside `code`, `pre`, or an existing link.
+
+The panel sends `author` when the reviewer has a name.
+The name is the `name` field of localStorage key `cmt:<project>:prefs`.
+`<project>` is the wrapper `project`.
+The proxy accepts `author` only as a string of at most 80 characters.
+Another type gets HTTP 400.
+The proxy does not put `author` in the agent prompt.
+
+Each valid question adds one JSON line to `.review/ask-log.jsonl`.
+That file is in the review folder.
+The proxy creates the file with mode 0600.
+Each line has `time`, `author`, `screen`, `element`, `question`, and `result`.
+`time` is a UTC ISO time.
+`result` is `started` or `busy`.
+`busy` means the agent was already answering.
+The line never holds the cookie, the token, or the chat id.
+A failed write does not stop the answer.
+
+The wrapper shows an Ask button. The reviewer types a question and reads a streamed answer.
+A follow-up uses the same chat. New chat starts again.
+The proxy runs one question at a time. A second question gets HTTP 429.
+The agent runs in ask mode, inside a bubblewrap jail, with this folder mounted read-only at `/kb`.
+
+The panel has a button labeled "Select element".
+The reviewer picks one element in the app.
+The next question sends that element, and the panel then clears it.
+`POST /__review/ask` accepts an optional `element` object.
+The object has only these string keys: `screen`, `selector`, `tag`, `role`, `name`, `text`, and `nearby`.
+The JSON of `element` has at most 2000 characters.
+Any other `element` value gets HTTP 400.
+When `element` is present, the prompt adds this line: "When a selected element is given, answer about that element first."
+The prompt then adds these lines before the question:
+
+```text
+Selected element: <tag> "<name>"
+Selector: <selector>
+Text: <text>
+Nearby: <nearby>
+```
+
+The element text is one part of the prompt string.
+It is not a separate command argument.
+
+The panel loads `vendor/deep-chat-2.5.1.js` when `ask` is on.
+Without `ask`, that file returns HTTP 404.
+A tool start sends one `event: step`.
+The `label` is a short English phrase, for example `Reading tickets/PROJ-123.md`. The panel text is in English. The agent answers in the language of the question.
+A read path drops the `/kb/` prefix.
+The text gap after a tool call stays the same.
