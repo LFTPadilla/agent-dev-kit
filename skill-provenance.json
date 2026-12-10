@@ -181,8 +181,11 @@
       "dependencies": [
         "python3",
         "tailscale (review.py runs funnel after human approval)",
-        "playwright (tests only)"
-      ]
+        "playwright (tests only)",
+        "cursor-agent (optional Ask panel, logged in through the desktop keyring)",
+        "bubblewrap (bwrap, jail of the optional Ask panel)"
+      ],
+      "notes": "Vendors deep-chat 2.5.1 (MIT, OvidijusParsiunas/deep-chat) for the optional Ask panel. Its license is next to the bundle."
     },
     "security-checklist": {
       "source": "local",

@@ -37,7 +37,8 @@ Per-project usually; install where you use them.
 |---|---|---|
 | **knip** | Dead code / unused exports | `npx knip` |
 | **semgrep** | Deterministic SAST | `pipx install semgrep` |
-| **bubblewrap** (`bwrap`, Linux) | Offline, empty-home verification boundary used by sandbox test assertions | distro package, e.g. `apt install bubblewrap`; requires unprivileged user namespaces |
+| **bubblewrap** (`bwrap`, Linux) | Offline, empty-home verification boundary used by sandbox test assertions, and the jail of the `live-app-review` Ask panel | distro package, e.g. `apt install bubblewrap`; requires unprivileged user namespaces |
+| **cursor-agent** | Optional agent behind the `live-app-review` Ask panel. It runs in ask mode and reads its login from the desktop keyring | [Cursor CLI](https://cursor.com/cli) |
 | **lefthook** | Parallel git hooks | `npm i -D lefthook && npx lefthook install` |
 | **gitleaks** | Secret scanning | `brew install gitleaks` or [releases](https://github.com/gitleaks/gitleaks) |
 | **pip-audit** | Python dependency CVEs | `pipx install pip-audit` |
