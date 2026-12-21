@@ -1,0 +1,16 @@
+# Starts again every live-app review that was up before a reboot. See "Restart after a reboot" in references/config.md.
+# Install: sed "s|@REVIEW_PY@|<SKILL>/scripts/review.py|" this file > ~/.config/systemd/user/live-app-review-restore.service
+# Then: systemctl --user daemon-reload && systemctl --user enable live-app-review-restore.service && loginctl enable-linger "$USER"
+[Unit]
+Description=Live-app review: start again the reviews that were up before a reboot
+
+[Service]
+# Type=exec does not block default.target and the login. The restore can wait minutes for a volume or for Tailscale.
+Type=exec
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 @REVIEW_PY@ restore
+# The apps and the proxy run in their own systemd scopes. KillMode=process also keeps a child that has no scope.
+KillMode=process
+
+[Install]
+WantedBy=default.target

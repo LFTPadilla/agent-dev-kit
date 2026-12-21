@@ -10,6 +10,7 @@ Python 3.9+, standard library only.
     preflight  [--funnel | --no-funnel] [--json]
     verify     [--local] [--json] [--screenshots-dir DIR]
     link       prints the link, then sends one GET to it. Exit 1 when the proxy refuses the token (403)
+    restore    starts again every review that was up before a reboot (ignores -C). The boot unit in assets/ runs it
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or invalid review.json, 3 security refusal,
 4 an app or the proxy is not healthy, 5 a tailscale command failed, 6 nothing is running.
@@ -17,12 +18,16 @@ Messages go to stderr. Tables, JSON and the share link go to stdout.
 Runtime files live in <DIR>/.review/. The review token is never written to a file in the review folder. It lives in the proxy environment and in the link that `up` and `link` print.
 Token order in `up`: REVIEW_TOKEN (16 to 200 characters from A-Z a-z 0-9 _ . ~ -), then the file that tokenFile in review.json names, then a new token.
 tokenFile must be outside the review folder. When the file does not exist, `up` writes the token that it uses there, with mode 0600.
+`up` records the review folder in $XDG_STATE_HOME/live-app-review/active/ (default ~/.local/state). A `down` or an expiry that turns Funnel off removes the record.
+`restore` reads those records. It runs `down` for an expired review, and for a review whose last `down` could not turn Funnel off. Else it runs restore.command from review.json, then `up`. It never prints the link.
 review.py turns Funnel on and off itself. That needs the Tailscale operator: run "sudo tailscale set --operator=$USER" once.
 """
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import http.client
+import io
 import json
 import os
 import pwd
@@ -48,6 +53,7 @@ SUDO_CASE = re.compile(r"access denied|permission denied|operator", re.I)
 OPERATOR_FIX = 'run "sudo tailscale set --operator=$USER" once.'
 TOKEN_RX = re.compile(r"[A-Za-z0-9_.~-]{16,200}")  # the same rule as review-proxy.py
 WATCHDOG_RETRIES, WATCHDOG_RETRY_SECONDS = 6, 5
+RESTORE_WAIT_SECONDS, RESTORE_TRIES, RESTORE_RETRY_SECONDS = 600, 10, 15
 HAS_PROC = Path("/proc/self/stat").exists()
 _children = []  # Popen objects that this process started. They are reaped in the wait loops.
 
@@ -580,6 +586,25 @@ def die_on_signal(signum, _frame):  # SIGTERM and SIGHUP run the same rollback a
     raise SystemExit(128 + signum)
 
 
+# ---------------------------------------------------------------- records of live reviews, for restore after a reboot
+def active_dir():
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "live-app-review" / "active"
+
+
+def record(rd):
+    return active_dir() / hashlib.sha256(str(rd).encode()).hexdigest()[:16]
+
+
+def remember(rd):
+    f = record(rd)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(str(rd) + "\n", encoding="utf-8")
+
+
+def forget(rd):
+    record(rd).unlink(missing_ok=True)
+
+
 def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
     expiry_for(cfg)  # an expiresAt in the past is an error before anything starts
     tf = token_file(rd, cfg)
@@ -600,6 +625,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
             if st.get("complete") and any(c["kind"] == "proxy" for c in managed(st)) and all(is_ours(c) for c in managed(st)):
                 if explicit is not None and explicit != bool((st.get("funnel") or {}).get("on")):
                     die(1, f"This review already runs with Funnel {'on' if (st.get('funnel') or {}).get('on') else 'off'}. Run: review.py down, then review.py up {'--funnel' if explicit else '--no-funnel'}")
+                remember(rd)
                 print_status(rd, st)
                 return 0
             eprint("Found a stale state. Stopping what is left.")
@@ -696,6 +722,7 @@ def cmd_up(rd, cfg, funnel, skip_pre, explicit=None):
                 save_state(rd, st)
             st["complete"] = True
             save_state(rd, st)
+            remember(rd)
         except BaseException:
             if read_state(rd):  # a Stop that already ran do_down has removed it
                 do_down(rd, st)
@@ -739,6 +766,7 @@ def sudo_off(f):
 
 def cmd_down(rd):
     if not (rd / RUN).exists():
+        forget(rd)
         eprint("Nothing is running.")
         return 0
     with lock(rd):
@@ -746,9 +774,13 @@ def cmd_down(rd):
         if not st:
             for p in (rd / RUN).glob("*.pid"):
                 p.unlink(missing_ok=True)
+            forget(rd)
             eprint("Nothing is running.")
             return 0
-        return do_down(rd, st)
+        code = do_down(rd, st)
+    if code == 0:  # a down that could not turn Funnel off keeps the record, so restore finishes the down after a reboot
+        forget(rd)
+    return code
 
 
 def cmd_watchdog(rd):
@@ -774,11 +806,75 @@ def cmd_watchdog(rd):
         except Stop:
             code = 1
         if code == 0:
+            forget(rd)
             return 0
         print(f"down failed (exit {code}). Funnel may still be public. Trying again in {WATCHDOG_RETRY_SECONDS} s", flush=True)
         time.sleep(WATCHDOG_RETRY_SECONDS)
     print("down failed. Run: review.py down", flush=True)
     return 5
+
+
+def restore_one(rd):
+    """Start one recorded review again. Return the exit code. stdout is never written: up prints the share link there."""
+    end = time.time() + RESTORE_WAIT_SECONDS
+    while not (rd / "review.json").exists():  # an encrypted volume can mount after the user manager starts
+        if time.time() > end:
+            eprint(f"{rd}: review.json not found after {RESTORE_WAIT_SECONDS} s. Skipped")
+            return 2
+        time.sleep(5)
+    cfg = load_config(rd)
+    st = read_state(rd) or {}
+    exp = st.get("expiresAt") or cfg["expiresAt"]
+    if (exp and parse_time(exp) <= now_utc()) or (st.get("funnel") or {}).get("stillPublic"):
+        eprint(f"{rd}: the review expired, or a down did not turn Funnel off. Running down")
+        return cmd_down(rd)
+    if st.get("expiresAt"):  # keep the end time of the first up. A ttl must not start again
+        cfg = dict(cfg, expiresAt=st["expiresAt"], ttl=None)
+    funnel = bool((st.get("funnel") or {}).get("on")) if st else cfg["funnel"]["enabled"]
+    rs = cfg.get("restore")
+    if rs:
+        with open(ensure_run(rd) / "restore.log", "a", encoding="utf-8") as log:
+            try:
+                r = subprocess.run(rs["command"], cwd=rel(rd, rs["cwd"]), env=child_env(), stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=log, timeout=rs["timeoutSeconds"])
+            except (OSError, subprocess.TimeoutExpired) as e:
+                eprint(f"{rd}: restore.command failed: {getattr(e, 'strerror', None) or type(e).__name__}. Read .review/restore.log")
+                return 4
+        if r.returncode != 0:
+            eprint(f"{rd}: restore.command exited with code {r.returncode}. Read .review/restore.log")
+            return 4
+    for n in range(1, RESTORE_TRIES + 1):  # Tailscale can still be starting
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                code = cmd_up(rd, cfg, funnel, False)
+        except Stop as e:
+            code = e.code
+            eprint(str(e))
+        if code == 0:
+            eprint(f"{rd}: up (Funnel {'on' if funnel else 'off'})")
+            return 0
+        text = out.getvalue()
+        if "?t=" not in text:  # a failed up prints no link. Check anyway: the journal must never keep the token
+            eprint(text.rstrip())
+        eprint(f"{rd}: up failed with code {code} (try {n} of {RESTORE_TRIES})")
+        if n < RESTORE_TRIES:
+            time.sleep(RESTORE_RETRY_SECONDS)
+    return code
+
+
+def cmd_restore():
+    d = active_dir()
+    worst = 0
+    for f in sorted(d.iterdir()) if d.is_dir() else []:
+        rd = Path(f.read_text(encoding="utf-8").strip())
+        try:
+            code = restore_one(rd)
+        except Stop as e:
+            eprint(f"{rd}: {e}")
+            code = e.code
+        worst = worst or code
+    return worst
 
 
 # ---------------------------------------------------------------- status, logs, link
@@ -920,6 +1016,7 @@ def build_parser():
     p.add_argument("--json", action="store_true")
     p.add_argument("--screenshots-dir")
     sub.add_parser("link", help="print the share link and check that the proxy accepts it")
+    sub.add_parser("restore", help="start again every review that was up before a reboot (ignores -C)")
     sub.add_parser("_watchdog")
     return ap
 
@@ -930,6 +1027,8 @@ def main(argv=None):
     try:
         if a.cmd == "_watchdog":
             return cmd_watchdog(rd)
+        if a.cmd == "restore":
+            return cmd_restore()
         if a.cmd == "down":
             return cmd_down(rd)
         if a.cmd == "status":
