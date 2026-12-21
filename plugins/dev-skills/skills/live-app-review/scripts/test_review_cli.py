@@ -191,6 +191,7 @@ class Env:
         me = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
         self.env = dict(os.environ, PATH=f"{FIX / 'bin'}{os.pathsep}{os.environ['PATH']}", FAKE_TS_DIR=str(self.ts), FAKE_TS_OPERATOR=me)
         self.env.pop("REVIEW_TOKEN", None)
+        self.env["XDG_STATE_HOME"] = str(self.dir / "xdg-state")  # up records the review there. Never in the real ~/.local/state
         if not os.environ.get("CLI_TEST_REAL_PROXY"):
             self.env["REVIEW_PROXY_SCRIPT"] = str(STUB_FILE)
         self.env.setdefault("CHROMIUM", "/usr/bin/chromium")
@@ -661,6 +662,43 @@ def _(e):
         os.killpg(c["pgid"], signal.SIGKILL)
     wait_for(lambda: not pid_alive(api_new["pid"]), 5)
     assert e.run("down").returncode == 0 and e.state() is None
+
+
+def with_restore(c):
+    no_ttl(c)
+    c["restore"] = {"command": [sys.executable, "-c", "open('restored.txt', 'a').write('x')"]}
+
+
+@named("restore: after a reboot it runs restore.command and up, never prints the link. down stops it. An expired review and a down that failed get down", edit=with_restore)
+def _(e):
+    active = e.dir / "xdg-state" / "live-app-review" / "active"
+    assert e.run("up", "--funnel").returncode == 0 and len(list(active.iterdir())) == 1
+    st = e.state()
+    for c in st["components"]:  # a reboot: every process is gone, state.json stays
+        os.killpg(c["pgid"], signal.SIGKILL)
+    assert wait_for(lambda: not any(pid_alive(c["pid"]) for c in st["components"]), 5)
+    r = e.run("restore")
+    assert r.returncode == 0, r.stderr
+    assert "?t=" not in r.stdout + r.stderr and (e.dir / "restored.txt").read_text() == "x"
+    assert e.run("status").returncode == 0 and e.state()["funnel"]["on"]
+    assert e.run("down").returncode == 0 and not list(active.iterdir())
+    assert e.run("restore").returncode == 0 and e.state() is None  # down stopped it for good
+    # expired while the machine was off: restore turns Funnel off and forgets the review
+    assert e.run("up", "--funnel").returncode == 0
+    st = e.state()
+    for c in st["components"]:
+        os.killpg(c["pgid"], signal.SIGKILL)
+    st["expiresAt"] = "2020-01-01T00:00:00Z"
+    (e.dir / ".review" / "state.json").write_text(json.dumps(st))
+    n = len(e.calls())
+    assert e.run("restore").returncode == 0 and e.state() is None and not list(active.iterdir())
+    assert "funnel --https=443 off" in e.calls()[n:] and (e.dir / "restored.txt").read_text() == "x"
+    # a down that could not turn Funnel off keeps the record. restore finishes that down and starts nothing
+    assert e.run("up", "--funnel").returncode == 0
+    assert e.run("down", env=dict(FAKE_TS_FAIL_OFF="1")).returncode == 5 and len(list(active.iterdir())) == 1
+    n = len(e.calls())
+    assert e.run("restore").returncode == 0 and e.state() is None and not list(active.iterdir())
+    assert "funnel --https=443 off" in e.calls()[n:] and (e.dir / "restored.txt").read_text() == "x"
 
 
 @named("down never signals a recycled PID (start ticks differ)", edit=no_ttl)

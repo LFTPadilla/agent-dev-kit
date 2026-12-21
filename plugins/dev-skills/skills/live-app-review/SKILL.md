@@ -70,7 +70,8 @@ All commands take `-C <review folder>`. Without it, they use the current folder.
 | `review.py logs [NAME] [-n N] [-f]` | Shows the log of `proxy`, `watchdog`, or an app |
 | `review.py verify [--local]` | Opens the link like a reviewer. Loads each tab in headless Chromium and saves one PNG per tab. A public verify retries the gate check for up to 60 s, because Funnel needs time to start. It reports the wait. `REVIEW_VERIFY_WAIT` (seconds) changes the limit |
 | `review.py link` | Prints the share link again. Then it sends one GET to the link and prints `link check: ...` on stderr. Exit 1 when the proxy refuses the token (403) |
-| `review.py down` | Turns Funnel off, stops the watchdog, the proxy, and the managed apps. It is safe to run twice |
+| `review.py down` | Turns Funnel off, stops the watchdog, the proxy, and the managed apps. It is safe to run twice. A review after `down` does not start again at boot |
+| `review.py restore` | Starts again every review that was up before a reboot. It ignores `-C`. The boot unit runs it. See "Restart after a reboot" in `references/config.md` |
 | `uv run --with playwright python SKILL/scripts/test_browser.py` | Browser tests: the layer, the proxy, and the whole stack |
 | `python3 SKILL/scripts/test_proxy.py` and `test_review_cli.py` | Proxy and command line tests. They need no browser |
 
