@@ -20,6 +20,7 @@ Relative paths resolve against the review folder. A bad file exits with code 2. 
 | `expiresAt` or `ttl` | End of the review. Set one, not both |
 | `appVersion` | A string, or `{"command": [...]}` that prints the version. Shown on comments |
 | `reset` | Command that puts the demo data back. See "Reset" |
+| `restore` | Optional. `{"command": [...], "cwd": ".", "timeoutSeconds": 600}`. `review.py restore` runs it after a reboot, before `up`. Use it to start external apps. See "Restart after a reboot" |
 | `frame.screens` | Tabs. Each has `id`, `title`, `src`, and optional `note`, `highlight`, `prefill`, and `readySelector` |
 | `tokenFile` | Optional. A file outside the review folder that keeps the token between runs of `up`. See "The share link and the token" |
 | `ask` | Optional. A read-only agent answers questions about one folder. See "Ask" |
@@ -161,6 +162,15 @@ Some pages show data only after the reviewer types in a search box. Add `prefill
 3. **Reset is visible to every reviewer.** It puts the shared app data back to its start state. Comments stay. Tell all reviewers before you use it.
 4. The command runs without a shell, with the proxy environment minus `REVIEW_TOKEN` and the `$VARIABLE` values of `session.login.fields`. Its output goes to `.review/reset.log`.
 5. Request data never reaches the command.
+
+## Restart after a reboot
+
+1. `up` records the review folder in `$XDG_STATE_HOME/live-app-review/active/` (default `~/.local/state`). A `down` or an expiry that turns Funnel off removes the record. When Funnel off fails, the record stays.
+2. `review.py restore` reads every record. It waits up to 10 minutes for `review.json`, because an encrypted volume can mount late.
+3. When the review expired while the machine was off, or its last `down` could not turn Funnel off, `restore` runs `down`. Tailscale keeps a Funnel across a reboot, so `down` turns it off.
+4. Else `restore` runs `restore.command` (output in `.review/restore.log`), then `up` with the Funnel state of the last run. It keeps the old end time. It tries `up` 10 times, 15 s apart, because Tailscale can still be starting.
+5. `restore` never prints the link. The link stays the same only with `tokenFile`.
+6. Install the boot unit once. Take `assets/live-app-review-restore.service`, put the absolute path of `scripts/review.py` in place of `@REVIEW_PY@`, and copy it to `~/.config/systemd/user/`. Then run `systemctl --user enable live-app-review-restore.service` and `loginctl enable-linger "$USER"`.
 
 ## Viewport selector
 

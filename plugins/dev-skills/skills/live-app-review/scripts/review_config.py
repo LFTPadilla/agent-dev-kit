@@ -133,7 +133,7 @@ def _ask_links(ask):
 def validate(raw):
     """Return a normalized copy of review.json. Exit 2 for a bad file, exit 3 for a security refusal."""
     top = ["project", "title", "reviewVersion", "reviewNote", "publicHost", "startMode", "funnel", "proxy", "apps", "routes", "session", "readOnly",
-           "allowWrite", "mocks", "mocksFile", "expiresAt", "ttl", "appVersion", "reset", "frame", "tokenFile", "ask"]
+           "allowWrite", "mocks", "mocksFile", "expiresAt", "ttl", "appVersion", "reset", "restore", "frame", "tokenFile", "ask"]
     _keys(raw, top, "review.json")
     c = {"project": _str(raw, "project", "", rx=r"[a-z0-9][a-z0-9-]{0,63}")}
     c["title"] = _str(raw, "title", "", default=c["project"], hi=120)
@@ -251,6 +251,12 @@ def validate(raw):
         _str(r, "cwd", "reset.", default=".")
         _num(r, "timeoutSeconds", "reset.", 120, 1, 3600)
     c["reset"] = r
+    rs = raw.get("restore")  # review.py restore runs this command after a reboot, before up. Example: the script that starts external apps
+    if rs is not None:
+        _keys(rs, ["command", "cwd", "timeoutSeconds"], "restore")
+        rs = {"command": _argv(rs.get("command"), "restore.command"), "cwd": _str(rs, "cwd", "restore.", default="."),
+              "timeoutSeconds": _num(rs, "timeoutSeconds", "restore.", 600, 1, 3600)}
+    c["restore"] = rs
     fr = raw.get("frame", {})
     _keys(fr, ["screens"], "frame")
     scr = fr.get("screens", [{"id": "home", "title": "Home", "src": "/"}])

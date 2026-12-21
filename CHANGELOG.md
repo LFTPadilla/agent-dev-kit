@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `live-app-review` restart after a reboot: `up` records each live review, and `down` or the expiry removes the record. `review.py restore` runs `down` for an expired review or for a review whose last `down` could not turn Funnel off. Else it runs the optional `restore.command` from `review.json`, then `up` with the last Funnel state and the old end time. It never prints the link. The user unit `assets/live-app-review-restore.service` runs it at boot
+
 ## [0.15.0] - 2026-12-10
 
 ### Added
