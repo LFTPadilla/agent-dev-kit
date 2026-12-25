@@ -233,7 +233,7 @@ For high-level agent-to-agent delegation and workspace routing, use the companio
 
 # Launch and coordinate an agent
 ./plugins/dev-skills/skills/herdr/scripts/herdr-dispatch.sh agent-start \
-  --space athena \
+  --space my-app \
   --tab review \
   --name reviewer \
   --kind claude \
@@ -241,7 +241,7 @@ For high-level agent-to-agent delegation and workspace routing, use the companio
   --wait
 ```
 
-The dispatcher automatically handles auto-indexed workspace/tab prefixes (`1. athena` -> `athena`) and enforces clean pane allocation.
+The dispatcher automatically handles auto-indexed workspace/tab prefixes (`1. my-app` -> `my-app`) and enforces clean pane allocation.
 
 ## Detailed References
 
