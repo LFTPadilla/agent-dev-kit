@@ -23,9 +23,9 @@ Session (Daemon)
 - **Agent Name (`name`):** Unique user/orchestrator string matching `[a-z][a-z0-9_-]{0,31}` assigned to a live agent session in a pane.
 
 ### Auto-Indexing Transparency
-When the `felipe.auto-index` plugin is enabled, workspace and tab labels are prefixed with numeric positions (e.g. `1. athena`, `4. superpowers`).
+When the `felipe.auto-index` plugin is enabled, workspace and tab labels are prefixed with numeric positions (e.g. `1. my-app`, `4. superpowers`).
 The dispatcher (`herdr-dispatch.sh`) automatically normalizes labels using the regex `^[0-9]+[.] ?` so that:
-- `--space athena` matches `1. athena` or `athena`.
+- `--space my-app` matches `1. my-app` or `my-app`.
 - `--tab superpowers` matches `4. superpowers` or `superpowers`.
 
 ---
@@ -61,7 +61,7 @@ herdr-dispatch.sh run \
 Launches an interactive agent in an available shell pane, optionally submitting an initial prompt and waiting for completion:
 ```bash
 herdr-dispatch.sh agent-start \
-  --space athena \
+  --space my-app \
   --tab review \
   --name code-reviewer \
   --kind claude \
